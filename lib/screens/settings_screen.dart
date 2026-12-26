@@ -1,0 +1,81 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../services/app_state.dart';
+
+class SettingsScreen extends StatelessWidget {
+  const SettingsScreen({super.key, required this.appState});
+
+  final AppState appState;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Card(
+          child: Column(
+            children: [
+              SwitchListTile(
+                secondary: const Icon(Icons.screen_lock_portrait_outlined),
+                title: const Text('Keep Screen On'),
+                subtitle: const Text('Prevent screen sleep while viewing live dashboards'),
+                value: appState.keepScreenOn,
+                onChanged: appState.setKeepScreenOn,
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.refresh_outlined),
+                title: const Text('Auto-Refresh Interval'),
+                subtitle: Text(
+                  appState.refreshSeconds == 0
+                      ? 'Manual refresh only'
+                      : 'Every ${appState.refreshSeconds} seconds',
+                ),
+                trailing: DropdownButton<int>(
+                  value: appState.refreshSeconds,
+                  underline: const SizedBox.shrink(),
+                  items: const [
+                    DropdownMenuItem(value: 5, child: Text('5s')),
+                    DropdownMenuItem(value: 10, child: Text('10s')),
+                    DropdownMenuItem(value: 30, child: Text('30s')),
+                    DropdownMenuItem(value: 60, child: Text('60s')),
+                    DropdownMenuItem(value: 0, child: Text('Off')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) appState.setRefreshSeconds(v);
+                  },
+                ),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.palette_outlined),
+                title: const Text('Theme'),
+                trailing: DropdownButton<ThemeMode>(
+                  value: appState.themeMode,
+                  underline: const SizedBox.shrink(),
+                  items: const [
+                    DropdownMenuItem(value: ThemeMode.dark, child: Text('Dark')),
+                    DropdownMenuItem(value: ThemeMode.light, child: Text('Light')),
+                    DropdownMenuItem(value: ThemeMode.system, child: Text('System')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) appState.setThemeMode(v);
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        const Card(
+          child: ListTile(
+            leading: Icon(Icons.info_outline),
+            title: Text('Emoncms App'),
+            subtitle: Text('Version 3.0.0 (200) • OpenEnergyMonitor\nCross-platform Flutter (Android & iOS)'),
+            isThreeLine: true,
+          ),
+        ),
+      ],
+    );
+  }
+}

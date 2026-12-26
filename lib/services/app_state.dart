@@ -1,0 +1,255 @@
+import 'dart:io';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+
+import '../models/emoncms_account.dart';
+import '../models/emoncms_feed.dart';
+import 'emoncms_api.dart';
+
+enum AppDestination {
+  myElectric,
+  myElectricFlow,
+  myHeatpump,
+  allFeeds,
+  accounts,
+  settings,
+}
+
+class AppState extends ChangeNotifier {
+  AppState({EmoncmsApi? api}) : api = api ?? EmoncmsApi();
+
+  static const _prefsAccountsKey = 'emoncms_v3_accounts';
+  static const _prefsActiveAccountKey = 'emoncms_v3_active_account';
+  static const _prefsKeepScreenOnKey = 'emoncms_v3_keep_screen_on';
+  static const _prefsRefreshSecondsKey = 'emoncms_v3_refresh_seconds';
+  static const _prefsThemeModeKey = 'emoncms_v3_theme_mode';
+  static const _prefsLegacyMigratedKey = 'emoncms_v3_legacy_migrated';
+  static const _migrationChannel = MethodChannel('org.emoncms.myapps/legacy_migration');
+
+  final EmoncmsApi api;
+
+  List<EmoncmsAccount> _accounts = [];
+  String? _activeAccountId;
+  List<EmoncmsFeed> _feeds = [];
+  bool _loadingFeeds = false;
+  String? _feedsError;
+  bool _keepScreenOn = false;
+  int _refreshSeconds = 10;
+  ThemeMode _themeMode = ThemeMode.dark;
+  AppDestination _destination = AppDestination.myElectric;
+  bool _initialized = false;
+
+  List<EmoncmsAccount> get accounts => List.unmodifiable(_accounts);
+  EmoncmsAccount? get activeAccount {
+    if (_accounts.isEmpty) return null;
+    return _accounts.firstWhere(
+      (a) => a.id == _activeAccountId,
+      orElse: () => _accounts.first,
+    );
+  }
+
+  List<EmoncmsFeed> get feeds => List.unmodifiable(_feeds);
+  bool get loadingFeeds => _loadingFeeds;
+  String? get feedsError => _feedsError;
+  bool get keepScreenOn => _keepScreenOn;
+  int get refreshSeconds => _refreshSeconds;
+  ThemeMode get themeMode => _themeMode;
+  AppDestination get destination => _destination;
+  bool get initialized => _initialized;
+
+  Future<void> init() async {
+    final prefs = await SharedPreferences.getInstance();
+    _accounts = EmoncmsAccount.decodeList(prefs.getString(_prefsAccountsKey) ?? '');
+    _activeAccountId = prefs.getString(_prefsActiveAccountKey);
+    _keepScreenOn = prefs.getBool(_prefsKeepScreenOnKey) ?? false;
+    _refreshSeconds = prefs.getInt(_prefsRefreshSecondsKey) ?? 10;
+    final themeIndex = prefs.getInt(_prefsThemeModeKey) ?? ThemeMode.dark.index;
+    _themeMode = ThemeMode.values[themeIndex.clamp(0, ThemeMode.values.length - 1)];
+
+    // Automatically migrate saved accounts from legacy Android 2.x Java app on first launch.
+    if (_accounts.isEmpty && !(prefs.getBool(_prefsLegacyMigratedKey) ?? false)) {
+      await _migrateLegacyAndroidAccounts(prefs);
+    }
+
+    if (_accounts.isEmpty) {
+      _destination = AppDestination.accounts;
+    }
+
+    if (_keepScreenOn) {
+      await _applyWakelock();
+    }
+    _initialized = true;
+    notifyListeners();
+
+    if (activeAccount != null && activeAccount!.isConfigured) {
+      await refreshFeeds();
+    }
+  }
+
+  Future<void> _migrateLegacyAndroidAccounts(SharedPreferences prefs) async {
+    if (!Platform.isAndroid) {
+      await prefs.setBool(_prefsLegacyMigratedKey, true);
+      return;
+    }
+    try {
+      final result = await _migrationChannel.invokeMethod<List<dynamic>>('readLegacyAccounts');
+      if (result != null && result.isNotEmpty) {
+        final migrated = <EmoncmsAccount>[];
+        String? currentId;
+        for (final entry in result.whereType<Map>()) {
+          final id = entry['id']?.toString() ?? DateTime.now().microsecondsSinceEpoch.toString();
+          migrated.add(EmoncmsAccount(
+            id: id,
+            name: entry['name']?.toString() ?? 'Emoncms',
+            host: entry['url']?.toString() ?? 'emoncms.org',
+            apiKey: entry['apiKey']?.toString() ?? '',
+            useSsl: entry['useSsl'] as bool? ?? true,
+          ));
+          if (entry['isCurrent'] == true) {
+            currentId = id;
+          }
+        }
+        if (migrated.isNotEmpty) {
+          _accounts = migrated;
+          _activeAccountId = currentId ?? migrated.first.id;
+          await _persistAccounts();
+        }
+      }
+    } catch (_) {
+      // Ignore if running in tests or platform channel unavailable.
+    } finally {
+      await prefs.setBool(_prefsLegacyMigratedKey, true);
+    }
+  }
+
+  void setDestination(AppDestination dest) {
+    if (_destination == dest) return;
+    _destination = dest;
+    notifyListeners();
+  }
+
+  Future<void> selectAccount(String id) async {
+    if (_activeAccountId == id) return;
+    _activeAccountId = id;
+    _feeds = [];
+    _feedsError = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefsActiveAccountKey, id);
+    notifyListeners();
+    await refreshFeeds();
+  }
+
+  Future<void> saveAccount(EmoncmsAccount account) async {
+    final idx = _accounts.indexWhere((a) => a.id == account.id);
+    if (idx >= 0) {
+      _accounts[idx] = account;
+    } else {
+      _accounts.add(account);
+    }
+    _activeAccountId ??= account.id;
+    await _persistAccounts();
+    notifyListeners();
+
+    if (activeAccount?.id == account.id && account.isConfigured) {
+      await refreshFeeds();
+    }
+  }
+
+  Future<void> updateFeedOverride(String roleKey, int? feedId) async {
+    final current = activeAccount;
+    if (current == null) return;
+    final updated = Map<String, int>.from(current.feedOverrides);
+    if (feedId == null || feedId <= 0) {
+      updated.remove(roleKey);
+    } else {
+      updated[roleKey] = feedId;
+    }
+    await saveAccount(current.copyWith(feedOverrides: updated));
+  }
+
+  Future<void> deleteAccount(String id) async {
+    _accounts.removeWhere((a) => a.id == id);
+    if (_activeAccountId == id) {
+      _activeAccountId = _accounts.isNotEmpty ? _accounts.first.id : null;
+      _feeds = [];
+      _feedsError = null;
+    }
+    await _persistAccounts();
+    notifyListeners();
+    if (activeAccount != null && activeAccount!.isConfigured) {
+      await refreshFeeds();
+    }
+  }
+
+  Future<void> refreshFeeds() async {
+    final account = activeAccount;
+    if (account == null || !account.isConfigured) {
+      _feeds = [];
+      _feedsError = null;
+      notifyListeners();
+      return;
+    }
+
+    _loadingFeeds = true;
+    _feedsError = null;
+    notifyListeners();
+
+    try {
+      final fetched = await api.fetchFeeds(account);
+      fetched.sort((a, b) {
+        final tagCmp = a.tag.toLowerCase().compareTo(b.tag.toLowerCase());
+        return tagCmp != 0 ? tagCmp : a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      });
+      _feeds = fetched;
+      _feedsError = null;
+    } catch (e) {
+      _feedsError = e.toString();
+    } finally {
+      _loadingFeeds = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> setKeepScreenOn(bool enabled) async {
+    _keepScreenOn = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefsKeepScreenOnKey, enabled);
+    await _applyWakelock();
+    notifyListeners();
+  }
+
+  Future<void> setRefreshSeconds(int seconds) async {
+    _refreshSeconds = seconds;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_prefsRefreshSecondsKey, seconds);
+    notifyListeners();
+  }
+
+  Future<void> setThemeMode(ThemeMode mode) async {
+    _themeMode = mode;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_prefsThemeModeKey, mode.index);
+    notifyListeners();
+  }
+
+  Future<void> _applyWakelock() async {
+    try {
+      await WakelockPlus.toggle(enable: _keepScreenOn).timeout(const Duration(seconds: 2));
+    } catch (_) {
+      // Ignored on platforms/tests without wakelock plugin.
+    }
+  }
+
+  Future<void> _persistAccounts() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefsAccountsKey, EmoncmsAccount.encodeList(_accounts));
+    if (_activeAccountId != null) {
+      await prefs.setString(_prefsActiveAccountKey, _activeAccountId!);
+    } else {
+      await prefs.remove(_prefsActiveAccountKey);
+    }
+  }
+}
