@@ -36,7 +36,7 @@ class AccountsScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'Add your emoncms.org account or local emonPi server to view All Feeds, MyElectric, MyElectricFlow, and MyHeatpump dashboards.',
+                      'Sign in with your Emoncms username & password, or connect with an API key or QR code.',
                       textAlign: TextAlign.center,
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                             color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -45,8 +45,8 @@ class AccountsScreen extends StatelessWidget {
                     const SizedBox(height: 24),
                     FilledButton.icon(
                       onPressed: () => _openEditor(context, null),
-                      icon: const Icon(Icons.add),
-                      label: const Text('Add Emoncms Account'),
+                      icon: const Icon(Icons.login),
+                      label: const Text('Sign In / Add Account'),
                     ),
                   ],
                 ),
@@ -85,7 +85,9 @@ class AccountsScreen extends StatelessWidget {
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                     subtitle: Text(
-                      '${account.baseUrl}\nAPI key: ${account.apiKey.isEmpty ? '(not set)' : '••••${account.apiKey.substring(account.apiKey.length > 4 ? account.apiKey.length - 4 : 0)}'}',
+                      '${account.baseUrl}\n'
+                      '${account.canWrite ? 'Read & Write enabled' : 'Read-only'} • '
+                      'Key: ${account.apiKey.isEmpty ? '(not set)' : '••••${account.apiKey.substring(account.apiKey.length > 4 ? account.apiKey.length - 4 : 0)}'}',
                     ),
                     isThreeLine: true,
                     onTap: () async {
@@ -152,6 +154,8 @@ class AccountsScreen extends StatelessWidget {
   }
 }
 
+enum _LoginMethod { credentials, apiKey }
+
 class AccountEditorScreen extends StatefulWidget {
   const AccountEditorScreen({
     super.key,
@@ -168,15 +172,22 @@ class AccountEditorScreen extends StatefulWidget {
 
 class _AccountEditorScreenState extends State<AccountEditorScreen> {
   final _formKey = GlobalKey<FormState>();
+  late _LoginMethod _loginMethod;
+
   late final TextEditingController _nameCtrl;
   late final TextEditingController _hostCtrl;
+  late final TextEditingController _usernameCtrl;
+  late final TextEditingController _passwordCtrl;
   late final TextEditingController _apiKeyCtrl;
+  late final TextEditingController _writeApiKeyCtrl;
   late final TextEditingController _unitCostCtrl;
+
   late bool _useSsl;
   late String _currency;
-  bool _testing = false;
-  String? _testMessage;
-  bool _testSucceeded = false;
+  bool _obscurePassword = true;
+  bool _busy = false;
+  String? _statusMessage;
+  bool _statusSucceeded = false;
 
   static const _currencies = ['£', '\$', '€', '¥', 'kr'];
 
@@ -184,11 +195,16 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
   void initState() {
     super.initState();
     final e = widget.existing;
+    // Default to Username & Password when adding a new account; API Key when editing existing.
+    _loginMethod = e == null ? _LoginMethod.credentials : _LoginMethod.apiKey;
     _nameCtrl = TextEditingController(
-      text: e?.name ?? 'Emoncms ${widget.appState.accounts.length + 1}',
+      text: e?.name ?? '',
     );
     _hostCtrl = TextEditingController(text: e?.host ?? 'emoncms.org');
+    _usernameCtrl = TextEditingController();
+    _passwordCtrl = TextEditingController();
     _apiKeyCtrl = TextEditingController(text: e?.apiKey ?? '');
+    _writeApiKeyCtrl = TextEditingController(text: e?.writeApiKey ?? '');
     _unitCostCtrl = TextEditingController(text: (e?.unitCost ?? 0.25).toString());
     _useSsl = e?.useSsl ?? true;
     _currency = e != null && _currencies.contains(e.currencySymbol) ? e.currencySymbol : '£';
@@ -198,17 +214,32 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
   void dispose() {
     _nameCtrl.dispose();
     _hostCtrl.dispose();
+    _usernameCtrl.dispose();
+    _passwordCtrl.dispose();
     _apiKeyCtrl.dispose();
+    _writeApiKeyCtrl.dispose();
     _unitCostCtrl.dispose();
     super.dispose();
   }
 
-  EmoncmsAccount _buildDraft() {
+  EmoncmsAccount _buildDraft({
+    String? overrideApiKey,
+    String? overrideWriteApiKey,
+    String? fallbackName,
+  }) {
+    final enteredName = _nameCtrl.text.trim();
+    final resolvedName = enteredName.isNotEmpty
+        ? enteredName
+        : (fallbackName != null && fallbackName.isNotEmpty
+            ? fallbackName
+            : 'Emoncms ${widget.appState.accounts.length + 1}');
+    final rawWriteKey = (overrideWriteApiKey ?? _writeApiKeyCtrl.text).trim();
     return EmoncmsAccount(
       id: widget.existing?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
-      name: _nameCtrl.text.trim().isEmpty ? 'Emoncms' : _nameCtrl.text.trim(),
+      name: resolvedName,
       host: _hostCtrl.text.trim(),
-      apiKey: _apiKeyCtrl.text.trim(),
+      apiKey: (overrideApiKey ?? _apiKeyCtrl.text).trim(),
+      writeApiKey: rawWriteKey.isNotEmpty ? rawWriteKey : null,
       useSsl: _useSsl,
       unitCost: double.tryParse(_unitCostCtrl.text.trim()) ?? 0.25,
       currencySymbol: _currency,
@@ -224,47 +255,92 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
     final parsed = EmoncmsAccount.parseQrCode(raw);
     if (parsed != null) {
       setState(() {
+        _loginMethod = _LoginMethod.apiKey;
         _hostCtrl.text = parsed.host;
         _apiKeyCtrl.text = parsed.apiKey;
         _useSsl = parsed.useSsl;
+        _statusSucceeded = true;
+        _statusMessage = 'Filled server URL and API key from QR code.';
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Filled server URL and API key from QR code')),
-      );
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Invalid Emoncms QR code')),
-      );
+      setState(() {
+        _statusSucceeded = false;
+        _statusMessage = 'Invalid Emoncms QR code.';
+      });
     }
   }
 
-  Future<void> _testConnection() async {
+  Future<void> _signInWithCredentials() async {
     if (!_formKey.currentState!.validate()) return;
     setState(() {
-      _testing = true;
-      _testMessage = null;
+      _busy = true;
+      _statusMessage = null;
+    });
+    try {
+      final auth = await widget.appState.api.authenticate(
+        host: _hostCtrl.text.trim(),
+        useSsl: _useSsl,
+        username: _usernameCtrl.text.trim(),
+        password: _passwordCtrl.text,
+      );
+
+      final isFirst = widget.appState.accounts.isEmpty;
+      final account = _buildDraft(
+        overrideApiKey: auth.readApiKey,
+        overrideWriteApiKey: auth.writeApiKey,
+        fallbackName: _usernameCtrl.text.trim(),
+      );
+      await widget.appState.saveAccount(account);
+      if (isFirst) {
+        widget.appState.setDestination(AppDestination.myElectric);
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            account.canWrite
+                ? 'Signed in to ${account.normalizedHost} (Read & Write enabled)'
+                : 'Signed in to ${account.normalizedHost}',
+          ),
+        ),
+      );
+      Navigator.of(context).pop();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _statusSucceeded = false;
+        _statusMessage = e.toString();
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _testApiKeyConnection() async {
+    if (!_formKey.currentState!.validate()) return;
+    setState(() {
+      _busy = true;
+      _statusMessage = null;
     });
     try {
       final feeds = await widget.appState.api.fetchFeeds(_buildDraft());
       if (!mounted) return;
       setState(() {
-        _testSucceeded = true;
-        _testMessage = 'Connected! Found ${feeds.length} feeds.';
+        _statusSucceeded = true;
+        _statusMessage = 'Connected! Found ${feeds.length} feeds.';
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _testSucceeded = false;
-        _testMessage = e.toString();
+        _statusSucceeded = false;
+        _statusMessage = e.toString();
       });
     } finally {
-      if (mounted) {
-        setState(() => _testing = false);
-      }
+      if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _save() async {
+  Future<void> _saveApiKeyAccount() async {
     if (!_formKey.currentState!.validate()) return;
     final account = _buildDraft();
     final isFirst = widget.appState.accounts.isEmpty;
@@ -279,62 +355,52 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isCredentials = _loginMethod == _LoginMethod.credentials;
+
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.existing == null ? 'Add Account' : 'Edit Account'),
-        actions: [
-          TextButton(
-            onPressed: _save,
-            child: const Text('SAVE'),
-          ),
-        ],
+        title: Text(widget.existing == null ? 'Sign In to Emoncms' : 'Edit Account'),
       ),
       body: Form(
         key: _formKey,
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            OutlinedButton.icon(
-              onPressed: _scanQr,
-              icon: const Icon(Icons.qr_code_scanner),
-              label: const Text('Scan QR Code from Emoncms My Account'),
-              style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-              ),
+            SegmentedButton<_LoginMethod>(
+              segments: const [
+                ButtonSegment(
+                  value: _LoginMethod.credentials,
+                  icon: Icon(Icons.person_outline),
+                  label: Text('Username & Password'),
+                ),
+                ButtonSegment(
+                  value: _LoginMethod.apiKey,
+                  icon: Icon(Icons.key_outlined),
+                  label: Text('API Key / QR'),
+                ),
+              ],
+              selected: {_loginMethod},
+              onSelectionChanged: (selection) {
+                setState(() {
+                  _loginMethod = selection.first;
+                  _statusMessage = null;
+                });
+              },
             ),
-            const SizedBox(height: 18),
-            TextFormField(
-              controller: _nameCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Account Name',
-                hintText: 'Home emonPi or emoncms.org',
-                border: OutlineInputBorder(),
-              ),
-              validator: (v) => (v == null || v.trim().isEmpty) ? 'Enter a name' : null,
-            ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             TextFormField(
               controller: _hostCtrl,
               keyboardType: TextInputType.url,
               decoration: const InputDecoration(
-                labelText: 'Emoncms Host / Path',
+                labelText: 'Emoncms Server Host',
                 hintText: 'emoncms.org or 192.168.1.50/emoncms',
                 helperText: 'Without http:// or https://',
+                prefixIcon: Icon(Icons.dns_outlined),
                 border: OutlineInputBorder(),
               ),
               validator: (v) => (v == null || v.trim().isEmpty) ? 'Enter server host' : null,
             ),
-            const SizedBox(height: 14),
-            TextFormField(
-              controller: _apiKeyCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Read API Key',
-                hintText: '32-character Read API key',
-                border: OutlineInputBorder(),
-              ),
-              validator: (v) => (v == null || v.trim().isEmpty) ? 'Enter Read API key' : null,
-            ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Use HTTPS (SSL)'),
@@ -342,76 +408,180 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
               value: _useSsl,
               onChanged: (v) => setState(() => _useSsl = v),
             ),
-            const Divider(height: 24),
-            Row(
-              children: [
-                Expanded(
-                  flex: 2,
-                  child: TextFormField(
-                    controller: _unitCostCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(
-                      labelText: 'Electricity Unit Cost (per kWh)',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
+            const SizedBox(height: 8),
+            if (isCredentials) ...[
+              TextFormField(
+                controller: _usernameCtrl,
+                textInputAction: TextInputAction.next,
+                autofillHints: const [AutofillHints.username],
+                decoration: const InputDecoration(
+                  labelText: 'Username',
+                  prefixIcon: Icon(Icons.person_outline),
+                  border: OutlineInputBorder(),
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: DropdownButtonFormField<String>(
-                    initialValue: _currency,
-                    decoration: const InputDecoration(
-                      labelText: 'Currency',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: _currencies
-                        .map((c) => DropdownMenuItem(value: c, child: Text(c)))
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setState(() => _currency = v);
-                    },
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 20),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _testing ? null : _testConnection,
-                    icon: _testing
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.wifi_find),
-                    label: const Text('Test Connection'),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: _save,
-                    icon: const Icon(Icons.save),
-                    label: const Text('Save Account'),
-                  ),
-                ),
-              ],
-            ),
-            if (_testMessage != null) ...[
+                validator: (v) =>
+                    (v == null || v.trim().isEmpty) ? 'Enter your Emoncms username' : null,
+              ),
               const SizedBox(height: 14),
+              TextFormField(
+                controller: _passwordCtrl,
+                obscureText: _obscurePassword,
+                autofillHints: const [AutofillHints.password],
+                decoration: InputDecoration(
+                  labelText: 'Password',
+                  helperText: 'Used once to fetch your Read & Write API keys (password is not stored)',
+                  prefixIcon: const Icon(Icons.lock_outline),
+                  suffixIcon: IconButton(
+                    icon: Icon(_obscurePassword ? Icons.visibility : Icons.visibility_off),
+                    onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
+                  ),
+                  border: const OutlineInputBorder(),
+                ),
+                validator: (v) => (v == null || v.isEmpty) ? 'Enter your password' : null,
+              ),
+              const SizedBox(height: 14),
+              TextFormField(
+                controller: _nameCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Account Label (optional)',
+                  hintText: 'e.g. Home emonPi or Emoncms.org',
+                  prefixIcon: Icon(Icons.label_outline),
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 20),
+              FilledButton.icon(
+                onPressed: _busy ? null : _signInWithCredentials,
+                icon: _busy
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.login),
+                label: const Text('Sign In'),
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                ),
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: _busy ? null : _scanQr,
+                icon: const Icon(Icons.qr_code_scanner),
+                label: const Text('Or Scan QR Code Instead'),
+              ),
+            ] else ...[
+              OutlinedButton.icon(
+                onPressed: _busy ? null : _scanQr,
+                icon: const Icon(Icons.qr_code_scanner),
+                label: const Text('Scan QR Code from Emoncms My Account'),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                ),
+              ),
+              const SizedBox(height: 14),
+              TextFormField(
+                controller: _nameCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Account Name',
+                  hintText: 'Home emonPi or emoncms.org',
+                  prefixIcon: Icon(Icons.label_outline),
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 14),
+              TextFormField(
+                controller: _apiKeyCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Read API Key',
+                  hintText: '32-character Read API key',
+                  prefixIcon: Icon(Icons.key_outlined),
+                  border: OutlineInputBorder(),
+                ),
+                validator: (v) => (v == null || v.trim().isEmpty) ? 'Enter Read API key' : null,
+              ),
+              const SizedBox(height: 14),
+              TextFormField(
+                controller: _writeApiKeyCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Read-Write API Key (optional)',
+                  hintText: '32-character Read & Write API key',
+                  helperText: 'Optional: required to save, rename, or delete graphs',
+                  prefixIcon: Icon(Icons.vpn_key_outlined),
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const Divider(height: 28),
+              Row(
+                children: [
+                  Expanded(
+                    flex: 2,
+                    child: TextFormField(
+                      controller: _unitCostCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: const InputDecoration(
+                        labelText: 'Unit Cost (per kWh)',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      initialValue: _currency,
+                      decoration: const InputDecoration(
+                        labelText: 'Currency',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: _currencies
+                          .map((c) => DropdownMenuItem(value: c, child: Text(c)))
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) setState(() => _currency = v);
+                      },
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 20),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _busy ? null : _testApiKeyConnection,
+                      icon: _busy
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.wifi_find),
+                      label: const Text('Test'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: _busy ? null : _saveApiKeyAccount,
+                      icon: const Icon(Icons.save),
+                      label: const Text('Save Account'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            if (_statusMessage != null) ...[
+              const SizedBox(height: 16),
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: (_testSucceeded ? Colors.green : Colors.red).withValues(alpha: 0.14),
+                  color: (_statusSucceeded ? Colors.green : Colors.red).withValues(alpha: 0.14),
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(
-                    color: _testSucceeded ? Colors.green : Colors.redAccent,
+                    color: _statusSucceeded ? Colors.green : Colors.redAccent,
                   ),
                 ),
-                child: Text(_testMessage!),
+                child: Text(_statusMessage!),
               ),
             ],
           ],

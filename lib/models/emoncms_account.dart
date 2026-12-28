@@ -6,6 +6,7 @@ class EmoncmsAccount {
     required this.name,
     required this.host,
     required this.apiKey,
+    this.writeApiKey,
     this.useSsl = true,
     this.unitCost = 0.25,
     this.currencySymbol = '£',
@@ -16,6 +17,7 @@ class EmoncmsAccount {
   final String name;
   final String host;
   final String apiKey;
+  final String? writeApiKey;
   final bool useSsl;
   final double unitCost;
   final String currencySymbol;
@@ -37,11 +39,16 @@ class EmoncmsAccount {
 
   bool get isConfigured => normalizedHost.isNotEmpty && apiKey.trim().isNotEmpty;
 
+  /// True when a Read-Write API key is available (fetched via password login or entered manually).
+  bool get canWrite => writeApiKey != null && writeApiKey!.trim().isNotEmpty;
+
   EmoncmsAccount copyWith({
     String? id,
     String? name,
     String? host,
     String? apiKey,
+    String? writeApiKey,
+    bool clearWriteApiKey = false,
     bool? useSsl,
     double? unitCost,
     String? currencySymbol,
@@ -52,6 +59,7 @@ class EmoncmsAccount {
       name: name ?? this.name,
       host: host ?? this.host,
       apiKey: apiKey ?? this.apiKey,
+      writeApiKey: clearWriteApiKey ? null : (writeApiKey ?? this.writeApiKey),
       useSsl: useSsl ?? this.useSsl,
       unitCost: unitCost ?? this.unitCost,
       currencySymbol: currencySymbol ?? this.currencySymbol,
@@ -64,6 +72,8 @@ class EmoncmsAccount {
         'name': name,
         'host': host,
         'apiKey': apiKey,
+        if (writeApiKey != null && writeApiKey!.trim().isNotEmpty)
+          'writeApiKey': writeApiKey!.trim(),
         'useSsl': useSsl,
         'unitCost': unitCost,
         'currencySymbol': currencySymbol,
@@ -81,11 +91,13 @@ class EmoncmsAccount {
         }
       });
     }
+    final rawWriteKey = json['writeApiKey']?.toString().trim();
     return EmoncmsAccount(
       id: json['id']?.toString() ?? '',
       name: json['name']?.toString() ?? 'Emoncms',
       host: json['host']?.toString() ?? 'emoncms.org',
       apiKey: json['apiKey']?.toString() ?? '',
+      writeApiKey: (rawWriteKey != null && rawWriteKey.isNotEmpty) ? rawWriteKey : null,
       useSsl: json['useSsl'] as bool? ?? true,
       unitCost: (json['unitCost'] as num?)?.toDouble() ?? 0.25,
       currencySymbol: json['currencySymbol']?.toString() ?? '£',
