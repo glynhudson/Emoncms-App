@@ -32,3 +32,23 @@ flutter build appbundle --release
 # iOS (on macOS with Xcode)
 flutter build ipa --release
 ```
+
+## Android Release Signing (Play Store & In-Place Upgrades)
+
+By default, release builds fall back to Android debug signing so local and PR test builds work out of the box. To sign builds consistently (enabling in-place APK upgrades without uninstalling, and producing Play Store-ready `.aab` bundles), configure your signing keystore in one of two ways:
+
+### Option 1: GitHub Actions Secrets (Recommended for CI)
+Add these four repository secrets under **Settings → Secrets and variables → Actions**:
+- `ANDROID_KEYSTORE_BASE64` — base64-encoded `.jks` / `.keystore` file (`base64 -w0 your-release.keystore`)
+- `ANDROID_KEYSTORE_PASSWORD` — keystore password
+- `ANDROID_KEY_ALIAS` — key alias
+- `ANDROID_KEY_PASSWORD` — key password
+
+### Option 2: Local `android/key.properties` (git-ignored)
+Create `android/key.properties`:
+```properties
+storeFile=/absolute/path/to/your-release.keystore
+storePassword=your-keystore-password
+keyAlias=your-key-alias
+keyPassword=your-key-password
+```
