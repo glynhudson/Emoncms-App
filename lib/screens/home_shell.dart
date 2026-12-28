@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../services/app_state.dart';
 import '../widgets/app_drawer.dart';
+import '../widgets/full_screen_overlay.dart';
 import 'accounts_screen.dart';
 import 'apps_screen.dart';
 import 'dashboards_screen.dart';
@@ -53,47 +54,60 @@ class HomeShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final account = appState.activeAccount;
+    final isFullScreen = appState.isFullScreen;
+    final showFullScreenAction = appState.destination != AppDestination.accounts &&
+        appState.destination != AppDestination.settings;
+
     return Scaffold(
-      appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(_title),
-            if (account != null &&
-                appState.destination != AppDestination.accounts &&
-                appState.destination != AppDestination.settings)
-              Text(
-                account.name,
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+      appBar: isFullScreen
+          ? null
+          : AppBar(
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(_title),
+                  if (account != null &&
+                      appState.destination != AppDestination.accounts &&
+                      appState.destination != AppDestination.settings)
+                    Text(
+                      account.name,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
                     ),
+                ],
               ),
-          ],
-        ),
-        actions: [
-          if (account != null &&
-              account.isConfigured &&
-              appState.destination != AppDestination.settings &&
-              appState.destination != AppDestination.myElectricFlow &&
-              appState.destination != AppDestination.myHeatpump)
-            IconButton(
-              icon: appState.loadingFeeds
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.refresh),
-              tooltip: 'Refresh data',
-              onPressed: appState.loadingFeeds ? null : appState.refreshFeeds,
+              actions: [
+                if (showFullScreenAction) FullScreenToggleButton(appState: appState),
+                if (account != null &&
+                    account.isConfigured &&
+                    appState.destination != AppDestination.settings &&
+                    appState.destination != AppDestination.myElectricFlow &&
+                    appState.destination != AppDestination.myHeatpump)
+                  IconButton(
+                    icon: appState.loadingFeeds
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.refresh),
+                    tooltip: 'Refresh data',
+                    onPressed: appState.loadingFeeds ? null : appState.refreshFeeds,
+                  ),
+              ],
             ),
-        ],
-      ),
-      drawer: AppDrawer(
+      drawer: isFullScreen
+          ? null
+          : AppDrawer(
+              appState: appState,
+              onSelectDestination: appState.setDestination,
+            ),
+      body: FullScreenExitOverlay(
         appState: appState,
-        onSelectDestination: appState.setDestination,
+        interceptBack: true,
+        child: _buildBody(),
       ),
-      body: _buildBody(),
     );
   }
 }

@@ -143,59 +143,60 @@ class _EmoncmsAppWebViewScreenState extends State<EmoncmsAppWebViewScreen> {
 
     return Column(
       children: [
-        Material(
-          color: Theme.of(context).colorScheme.surfaceContainerLow,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            child: Row(
-              children: [
-                if (matches.length > 1)
-                  Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: matches
-                            .map((m) => Padding(
-                                  padding: const EdgeInsets.only(right: 6),
-                                  child: ChoiceChip(
-                                    label: Text(m.name),
-                                    selected: m.name == appName,
-                                    visualDensity: VisualDensity.compact,
-                                    onSelected: (_) =>
-                                        setState(() => _selectedAppName = m.name),
-                                  ),
-                                ))
-                            .toList(),
+        if (!widget.appState.isFullScreen)
+          Material(
+            color: Theme.of(context).colorScheme.surfaceContainerLow,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Row(
+                children: [
+                  if (matches.length > 1)
+                    Expanded(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: matches
+                              .map((m) => Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: ChoiceChip(
+                                      label: Text(m.name),
+                                      selected: m.name == appName,
+                                      visualDensity: VisualDensity.compact,
+                                      onSelected: (_) =>
+                                          setState(() => _selectedAppName = m.name),
+                                    ),
+                                  ))
+                              .toList(),
+                        ),
+                      ),
+                    )
+                  else
+                    Expanded(
+                      child: Text(
+                        '$appName • ${account.normalizedHost}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            ),
                       ),
                     ),
-                  )
-                else
-                  Expanded(
-                    child: Text(
-                      '$appName • ${account.normalizedHost}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
-                          ),
-                    ),
+                  IconButton(
+                    icon: const Icon(Icons.edit_outlined, size: 18),
+                    tooltip: 'Choose Emoncms app name',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _pickOrEnterAppName,
                   ),
-                IconButton(
-                  icon: const Icon(Icons.edit_outlined, size: 18),
-                  tooltip: 'Choose Emoncms app name',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: _pickOrEnterAppName,
-                ),
-                IconButton(
-                  icon: const Icon(Icons.refresh, size: 18),
-                  tooltip: 'Reload WebView',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => _webController?.reload(),
-                ),
-              ],
+                  IconButton(
+                    icon: const Icon(Icons.refresh, size: 18),
+                    tooltip: 'Reload WebView',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _webController?.reload(),
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
         Expanded(
           child: EmoncmsWebView(
             url: url,

@@ -16,9 +16,21 @@ class SettingsScreen extends StatelessWidget {
           child: Column(
             children: [
               SwitchListTile(
+                secondary: const Icon(Icons.fullscreen_outlined),
+                title: const Text('Full Screen View'),
+                subtitle: const Text('Hide bars and automatically keep screen on'),
+                value: appState.isFullScreen,
+                onChanged: appState.setFullScreen,
+              ),
+              const Divider(height: 1),
+              SwitchListTile(
                 secondary: const Icon(Icons.screen_lock_portrait_outlined),
                 title: const Text('Keep Screen On'),
-                subtitle: const Text('Prevent screen sleep while viewing live dashboards'),
+                subtitle: Text(
+                  appState.isFullScreen && !appState.keepScreenOn
+                      ? 'Automatically active while in Full Screen View'
+                      : 'Prevent screen sleep while viewing live dashboards',
+                ),
                 value: appState.keepScreenOn,
                 onChanged: appState.setKeepScreenOn,
               ),
@@ -71,7 +83,7 @@ class SettingsScreen extends StatelessWidget {
           child: ListTile(
             leading: Icon(Icons.info_outline),
             title: Text('Emoncms App'),
-            subtitle: Text('Version 3.2.0 (202) • OpenEnergyMonitor\nCross-platform Flutter (Android & iOS)'),
+            subtitle: Text('Version 3.3.0 (203) • OpenEnergyMonitor\nCross-platform Flutter (Android & iOS)'),
             isThreeLine: true,
           ),
         ),

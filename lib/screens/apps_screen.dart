@@ -5,6 +5,7 @@ import '../models/emoncms_extras.dart';
 import '../services/app_state.dart';
 import '../services/emoncms_api.dart';
 import '../widgets/emoncms_web_view.dart';
+import '../widgets/full_screen_overlay.dart';
 import '../widgets/stat_card.dart';
 
 /// Lists all Emoncms Apps in the active account (/app/list.json) and opens any
@@ -65,6 +66,7 @@ class _AppsScreenState extends State<AppsScreen> {
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => EmoncmsSingleAppWebViewPage(
+          appState: widget.appState,
           title: appName,
           url: url,
         ),
@@ -252,10 +254,12 @@ class _AppsScreenState extends State<AppsScreen> {
 class EmoncmsSingleAppWebViewPage extends StatefulWidget {
   const EmoncmsSingleAppWebViewPage({
     super.key,
+    required this.appState,
     required this.title,
     required this.url,
   });
 
+  final AppState appState;
   final String title;
   final Uri url;
 
@@ -268,21 +272,34 @@ class _EmoncmsSingleAppWebViewPageState extends State<EmoncmsSingleAppWebViewPag
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.title),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            tooltip: 'Reload app',
-            onPressed: () => _controller?.reload(),
+    return ListenableBuilder(
+      listenable: widget.appState,
+      builder: (context, _) {
+        final isFull = widget.appState.isFullScreen;
+        return Scaffold(
+          appBar: isFull
+              ? null
+              : AppBar(
+                  title: Text(widget.title),
+                  actions: [
+                    FullScreenToggleButton(appState: widget.appState),
+                    IconButton(
+                      icon: const Icon(Icons.refresh),
+                      tooltip: 'Reload app',
+                      onPressed: () => _controller?.reload(),
+                    ),
+                  ],
+                ),
+          body: FullScreenExitOverlay(
+            appState: widget.appState,
+            interceptBack: true,
+            child: EmoncmsWebView(
+              url: widget.url,
+              onControllerReady: (c) => _controller = c,
+            ),
           ),
-        ],
-      ),
-      body: EmoncmsWebView(
-        url: widget.url,
-        onControllerReady: (c) => _controller = c,
-      ),
+        );
+      },
     );
   }
 }

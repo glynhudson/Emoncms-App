@@ -246,4 +246,55 @@ void main() {
     expect(find.text('Accounts & Setup'), findsAtLeastNWidgets(1));
     expect(find.text('Settings'), findsOneWidget);
   });
+
+  group('Full Screen View & automatic Keep Screen On', () {
+    test('auto-enables effectiveKeepScreenOn in Full Screen and restores on exit', () async {
+      SharedPreferences.setMockInitialValues({});
+      final state = AppState();
+      await state.init();
+
+      expect(state.keepScreenOn, isFalse);
+      expect(state.isFullScreen, isFalse);
+      expect(state.effectiveKeepScreenOn, isFalse);
+
+      await state.setFullScreen(true);
+      expect(state.isFullScreen, isTrue);
+      expect(state.keepScreenOn, isFalse);
+      expect(state.effectiveKeepScreenOn, isTrue);
+
+      await state.setFullScreen(false);
+      expect(state.isFullScreen, isFalse);
+      expect(state.effectiveKeepScreenOn, isFalse);
+    });
+
+    testWidgets('Full Screen toggle hides AppBar and shows Exit Full Screen button', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final state = AppState();
+      await state.init();
+      state.setDestination(AppDestination.myElectric);
+
+      await tester.pumpWidget(EmoncmsApp(appState: state));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(AppBar), findsOneWidget);
+      expect(find.byIcon(Icons.fullscreen), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.fullscreen));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+
+      expect(state.isFullScreen, isTrue);
+      expect(state.effectiveKeepScreenOn, isTrue);
+      expect(find.byType(AppBar), findsNothing);
+      expect(find.byIcon(Icons.fullscreen_exit), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.fullscreen_exit));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+
+      expect(state.isFullScreen, isFalse);
+      expect(state.effectiveKeepScreenOn, isFalse);
+      expect(find.byType(AppBar), findsOneWidget);
+    });
+  });
 }

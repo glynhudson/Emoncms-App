@@ -4,6 +4,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import '../services/app_state.dart';
 import '../services/emoncms_api.dart';
 import '../widgets/emoncms_web_view.dart';
+import '../widgets/full_screen_overlay.dart';
 import '../widgets/stat_card.dart';
 
 /// Lists all Emoncms Dashboards in the account and opens any dashboard in a WebView.
@@ -109,6 +110,7 @@ class DashboardsScreen extends StatelessWidget {
                           Navigator.of(context).push(
                             MaterialPageRoute(
                               builder: (_) => DashboardWebViewScreen(
+                                appState: appState,
                                 title: dash.name,
                                 url: url,
                               ),
@@ -126,10 +128,12 @@ class DashboardsScreen extends StatelessWidget {
 class DashboardWebViewScreen extends StatefulWidget {
   const DashboardWebViewScreen({
     super.key,
+    required this.appState,
     required this.title,
     required this.url,
   });
 
+  final AppState appState;
   final String title;
   final Uri url;
 
@@ -142,21 +146,34 @@ class _DashboardWebViewScreenState extends State<DashboardWebViewScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.title),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            tooltip: 'Reload dashboard',
-            onPressed: () => _controller?.reload(),
+    return ListenableBuilder(
+      listenable: widget.appState,
+      builder: (context, _) {
+        final isFull = widget.appState.isFullScreen;
+        return Scaffold(
+          appBar: isFull
+              ? null
+              : AppBar(
+                  title: Text(widget.title),
+                  actions: [
+                    FullScreenToggleButton(appState: widget.appState),
+                    IconButton(
+                      icon: const Icon(Icons.refresh),
+                      tooltip: 'Reload dashboard',
+                      onPressed: () => _controller?.reload(),
+                    ),
+                  ],
+                ),
+          body: FullScreenExitOverlay(
+            appState: widget.appState,
+            interceptBack: true,
+            child: EmoncmsWebView(
+              url: widget.url,
+              onControllerReady: (c) => _controller = c,
+            ),
           ),
-        ],
-      ),
-      body: EmoncmsWebView(
-        url: widget.url,
-        onControllerReady: (c) => _controller = c,
-      ),
+        );
+      },
     );
   }
 }
