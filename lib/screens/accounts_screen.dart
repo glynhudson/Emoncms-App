@@ -85,7 +85,9 @@ class AccountsScreen extends StatelessWidget {
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                     subtitle: Text(
-                      '${account.baseUrl}\nAPI key: ${account.apiKey.isEmpty ? '(not set)' : '••••${account.apiKey.substring(account.apiKey.length > 4 ? account.apiKey.length - 4 : 0)}'}',
+                      '${account.baseUrl}\n'
+                      '${account.canWrite ? 'Read & Write enabled' : 'Read-only'} • '
+                      'Key: ${account.apiKey.isEmpty ? '(not set)' : '••••${account.apiKey.substring(account.apiKey.length > 4 ? account.apiKey.length - 4 : 0)}'}',
                     ),
                     isThreeLine: true,
                     onTap: () async {
@@ -177,6 +179,7 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
   late final TextEditingController _usernameCtrl;
   late final TextEditingController _passwordCtrl;
   late final TextEditingController _apiKeyCtrl;
+  late final TextEditingController _writeApiKeyCtrl;
   late final TextEditingController _unitCostCtrl;
 
   late bool _useSsl;
@@ -201,6 +204,7 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
     _usernameCtrl = TextEditingController();
     _passwordCtrl = TextEditingController();
     _apiKeyCtrl = TextEditingController(text: e?.apiKey ?? '');
+    _writeApiKeyCtrl = TextEditingController(text: e?.writeApiKey ?? '');
     _unitCostCtrl = TextEditingController(text: (e?.unitCost ?? 0.25).toString());
     _useSsl = e?.useSsl ?? true;
     _currency = e != null && _currencies.contains(e.currencySymbol) ? e.currencySymbol : '£';
@@ -213,22 +217,29 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
     _usernameCtrl.dispose();
     _passwordCtrl.dispose();
     _apiKeyCtrl.dispose();
+    _writeApiKeyCtrl.dispose();
     _unitCostCtrl.dispose();
     super.dispose();
   }
 
-  EmoncmsAccount _buildDraft({String? overrideApiKey, String? fallbackName}) {
+  EmoncmsAccount _buildDraft({
+    String? overrideApiKey,
+    String? overrideWriteApiKey,
+    String? fallbackName,
+  }) {
     final enteredName = _nameCtrl.text.trim();
     final resolvedName = enteredName.isNotEmpty
         ? enteredName
         : (fallbackName != null && fallbackName.isNotEmpty
             ? fallbackName
             : 'Emoncms ${widget.appState.accounts.length + 1}');
+    final rawWriteKey = (overrideWriteApiKey ?? _writeApiKeyCtrl.text).trim();
     return EmoncmsAccount(
       id: widget.existing?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
       name: resolvedName,
       host: _hostCtrl.text.trim(),
       apiKey: (overrideApiKey ?? _apiKeyCtrl.text).trim(),
+      writeApiKey: rawWriteKey.isNotEmpty ? rawWriteKey : null,
       useSsl: _useSsl,
       unitCost: double.tryParse(_unitCostCtrl.text.trim()) ?? 0.25,
       currencySymbol: _currency,
@@ -276,6 +287,7 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
       final isFirst = widget.appState.accounts.isEmpty;
       final account = _buildDraft(
         overrideApiKey: auth.readApiKey,
+        overrideWriteApiKey: auth.writeApiKey,
         fallbackName: _usernameCtrl.text.trim(),
       );
       await widget.appState.saveAccount(account);
@@ -284,7 +296,13 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
       }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Signed in to ${account.normalizedHost}')),
+        SnackBar(
+          content: Text(
+            account.canWrite
+                ? 'Signed in to ${account.normalizedHost} (Read & Write enabled)'
+                : 'Signed in to ${account.normalizedHost}',
+          ),
+        ),
       );
       Navigator.of(context).pop();
     } catch (e) {
@@ -411,7 +429,7 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
                 autofillHints: const [AutofillHints.password],
                 decoration: InputDecoration(
                   labelText: 'Password',
-                  helperText: 'Used once to fetch your Read API key (password is not stored)',
+                  helperText: 'Used once to fetch your Read & Write API keys (password is not stored)',
                   prefixIcon: const Icon(Icons.lock_outline),
                   suffixIcon: IconButton(
                     icon: Icon(_obscurePassword ? Icons.visibility : Icons.visibility_off),
@@ -481,6 +499,17 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
                   border: OutlineInputBorder(),
                 ),
                 validator: (v) => (v == null || v.trim().isEmpty) ? 'Enter Read API key' : null,
+              ),
+              const SizedBox(height: 14),
+              TextFormField(
+                controller: _writeApiKeyCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Read-Write API Key (optional)',
+                  hintText: '32-character Read & Write API key',
+                  helperText: 'Optional: required to save, rename, or delete graphs',
+                  prefixIcon: Icon(Icons.vpn_key_outlined),
+                  border: OutlineInputBorder(),
+                ),
               ),
               const Divider(height: 28),
               Row(

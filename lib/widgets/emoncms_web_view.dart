@@ -7,10 +7,12 @@ class EmoncmsWebView extends StatefulWidget {
     super.key,
     required this.url,
     this.onControllerReady,
+    this.hideSiteChrome = true,
   });
 
   final Uri url;
   final ValueChanged<WebViewController>? onControllerReady;
+  final bool hideSiteChrome;
 
   @override
   State<EmoncmsWebView> createState() => _EmoncmsWebViewState();
@@ -20,6 +22,16 @@ class _EmoncmsWebViewState extends State<EmoncmsWebView> {
   late final WebViewController _controller;
   int _progress = 0;
   String? _error;
+
+  static const _hideChromeJs = r'''
+    (function() {
+      if (document.getElementById('emoncms-app-embed-css')) return;
+      var style = document.createElement('style');
+      style.id = 'emoncms-app-embed-css';
+      style.textContent = '#topnav, .navbar-fixed-top, .emoncms-navbar, header.navbar, #footer { display: none !important; } body { padding-top: 0 !important; }';
+      if (document.head) document.head.appendChild(style);
+    })();
+  ''';
 
   @override
   void initState() {
@@ -41,6 +53,9 @@ class _EmoncmsWebViewState extends State<EmoncmsWebView> {
             }
           },
           onPageFinished: (_) {
+            if (widget.hideSiteChrome) {
+              _controller.runJavaScript(_hideChromeJs).catchError((_) {});
+            }
             if (mounted) setState(() => _progress = 100);
           },
           onWebResourceError: (err) {

@@ -71,7 +71,7 @@ class SettingsScreen extends StatelessWidget {
           child: ListTile(
             leading: Icon(Icons.info_outline),
             title: Text('Emoncms App'),
-            subtitle: Text('Version 3.1.0 (201) • OpenEnergyMonitor\nCross-platform Flutter (Android & iOS)'),
+            subtitle: Text('Version 3.2.0 (202) • OpenEnergyMonitor\nCross-platform Flutter (Android & iOS)'),
             isThreeLine: true,
           ),
         ),

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:emoncms_app/main.dart';
 import 'package:emoncms_app/models/emoncms_account.dart';
 import 'package:emoncms_app/models/emoncms_extras.dart';
@@ -5,11 +7,13 @@ import 'package:emoncms_app/models/emoncms_feed.dart';
 import 'package:emoncms_app/services/app_state.dart';
 import 'package:emoncms_app/services/emoncms_api.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  group('EmoncmsAccount QR parsing', () {
+  group('EmoncmsAccount QR parsing & writeApiKey persistence', () {
     test('parses standard emoncms.org HTTPS QR URL', () {
       final parsed = EmoncmsAccount.parseQrCode(
         'https://emoncms.org/app?readkey=abc123def456#myelectric',
@@ -34,6 +38,24 @@ void main() {
       expect(EmoncmsAccount.parseQrCode('https://example.com'), isNull);
       expect(EmoncmsAccount.parseQrCode('not a url'), isNull);
     });
+
+    test('round-trips writeApiKey and canWrite flag', () {
+      const readOnly = EmoncmsAccount(
+        id: '1',
+        name: 'RO',
+        host: 'emoncms.org',
+        apiKey: 'readkey123',
+      );
+      expect(readOnly.canWrite, isFalse);
+
+      final upgraded = readOnly.copyWith(writeApiKey: 'writekey456');
+      expect(upgraded.canWrite, isTrue);
+
+      final decoded = EmoncmsAccount.decodeList(EmoncmsAccount.encodeList([readOnly, upgraded]));
+      expect(decoded[0].canWrite, isFalse);
+      expect(decoded[1].canWrite, isTrue);
+      expect(decoded[1].writeApiKey, 'writekey456');
+    });
   });
 
   group('WebView URL builders', () {
@@ -45,14 +67,18 @@ void main() {
       useSsl: true,
     );
 
-    test('builds exact MyHeatpump and MyElectricFlow app WebView URLs', () {
+    test('builds embedded app WebView URLs with embed=1 to hide Emoncms top bar', () {
       expect(
         EmoncmsApi.buildAppViewUrl(account, 'MyHeatpump').toString(),
-        'https://emoncms.org/app/view?name=MyHeatpump&readkey=82a1cb1cf5b17b6e9dd419edc6a17970',
+        'https://emoncms.org/app/view?name=MyHeatpump&readkey=82a1cb1cf5b17b6e9dd419edc6a17970&embed=1',
       );
       expect(
         EmoncmsApi.buildAppViewUrl(account, 'MyElectricFlow').toString(),
-        'https://emoncms.org/app/view?name=MyElectricFlow&readkey=82a1cb1cf5b17b6e9dd419edc6a17970',
+        'https://emoncms.org/app/view?name=MyElectricFlow&readkey=82a1cb1cf5b17b6e9dd419edc6a17970&embed=1',
+      );
+      expect(
+        EmoncmsApi.buildAppViewUrl(account, 'MySolar').toString(),
+        'https://emoncms.org/app/view?name=MySolar&readkey=82a1cb1cf5b17b6e9dd419edc6a17970&embed=1',
       );
     });
 
@@ -65,11 +91,11 @@ void main() {
     });
   });
 
-  group('EmoncmsSavedGraph parsing', () {
-    test('parses feedlist, colors, scale, delta, and span', () {
+  group('EmoncmsSavedGraph parsing & CRUD API', () {
+    test('parses feedlist, colors, scale, delta, span, and URL-encoded names', () {
       final graph = EmoncmsSavedGraph.fromJson({
         'id': '7',
-        'name': 'Heatpump Temps',
+        'name': 'Heatpump%20Temps',
         'start': 1700000000000,
         'end': 1700086400000,
         'floatingtime': 1,
@@ -104,6 +130,69 @@ void main() {
       expect(graph.feeds[0].parsedColor, isNotNull);
       expect(graph.feeds[1].delta, isTrue);
       expect(graph.feeds[1].scale, closeTo(0.001, 1e-9));
+    });
+
+    test('createSavedGraph, updateSavedGraph, and deleteSavedGraph send expected Emoncms requests', () async {
+      final recorded = <http.Request>[];
+      final client = MockClient((req) async {
+        recorded.add(req);
+        if (req.url.path.endsWith('/graph/create.json')) {
+          return http.Response(jsonEncode({'success': true, 'message': 'graph saved id:42'}), 200);
+        }
+        if (req.url.path.endsWith('/graph/update.json')) {
+          return http.Response(jsonEncode({'success': true, 'message': 'updated'}), 200);
+        }
+        if (req.url.path.endsWith('/graph/delete.json')) {
+          return http.Response(jsonEncode({'success': true, 'message': 'deleted'}), 200);
+        }
+        return http.Response('not found', 404);
+      });
+
+      final api = EmoncmsApi(client: client);
+      const rwAccount = EmoncmsAccount(
+        id: '1',
+        name: 'RW',
+        host: 'emoncms.org',
+        apiKey: 'read_key_123',
+        writeApiKey: 'write_key_999',
+      );
+
+      final payload = EmoncmsSavedGraph.buildPayload(
+        name: 'Solar & Grid',
+        feeds: const [
+          SavedGraphFeed(feedId: 10, name: 'Solar', colorHex: 'facc15'),
+          SavedGraphFeed(feedId: 11, name: 'Grid', colorHex: '3399ff'),
+        ],
+        startMs: 1700000000000,
+        endMs: 1700086400000,
+      );
+
+      final createdId = await api.createSavedGraph(rwAccount, payload);
+      expect(createdId, 42);
+      expect(recorded[0].url.queryParameters['apikey'], 'write_key_999');
+      expect(recorded[0].bodyFields['data'], contains('Solar%20%26%20Grid'));
+
+      await api.updateSavedGraph(rwAccount, 42, {...payload, 'name': 'Renamed Graph'});
+      expect(recorded[1].bodyFields['id'], '42');
+      expect(recorded[1].bodyFields['data'], contains('Renamed%20Graph'));
+
+      await api.deleteSavedGraph(rwAccount, 42);
+      expect(recorded[2].url.path, '/graph/delete.json');
+      expect(recorded[2].bodyFields['id'], '42');
+    });
+
+    test('graph write API throws when account has no writeApiKey', () async {
+      final api = EmoncmsApi(client: MockClient((_) async => http.Response('{}', 200)));
+      const roAccount = EmoncmsAccount(
+        id: '1',
+        name: 'RO',
+        host: 'emoncms.org',
+        apiKey: 'read_only',
+      );
+      expect(
+        () => api.deleteSavedGraph(roAccount, 5),
+        throwsA(isA<EmoncmsApiException>()),
+      );
     });
   });
 
@@ -146,13 +235,14 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('My Electric'), findsOneWidget);
+    expect(find.text('All Apps'), findsOneWidget);
     expect(find.text('My Electric Flow'), findsOneWidget);
     expect(find.text('My Heatpump'), findsOneWidget);
     expect(find.text('Dashboards'), findsOneWidget);
+    await tester.drag(find.byType(NavigationDrawer), const Offset(0, -350));
+    await tester.pumpAndSettle();
     expect(find.text('All Feeds'), findsOneWidget);
     expect(find.text('Saved Graphs'), findsOneWidget);
-    await tester.drag(find.byType(NavigationDrawer), const Offset(0, -300));
-    await tester.pumpAndSettle();
     expect(find.text('Accounts & Setup'), findsAtLeastNWidgets(1));
     expect(find.text('Settings'), findsOneWidget);
   });

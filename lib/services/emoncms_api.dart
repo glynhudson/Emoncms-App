@@ -39,6 +39,20 @@ class EmoncmsApi {
     return base.replace(path: combinedPath, queryParameters: query);
   }
 
+  Uri _buildWriteUri(EmoncmsAccount account, String endpoint, [Map<String, String>? params]) {
+    final writeKey = account.writeApiKey?.trim() ?? '';
+    if (writeKey.isEmpty) {
+      throw const EmoncmsApiException('Read-Write API key is required for this action');
+    }
+    final query = <String, String>{
+      'apikey': writeKey,
+      ...?params,
+    };
+    final base = Uri.parse(account.baseUrl);
+    final combinedPath = '${base.path.replaceFirst(RegExp(r'/$'), '')}$endpoint';
+    return base.replace(path: combinedPath, queryParameters: query);
+  }
+
   Future<dynamic> _getJson(Uri uri) async {
     try {
       final response = await _client.get(uri).timeout(_timeout);
@@ -58,6 +72,35 @@ class EmoncmsApi {
       rethrow;
     } catch (e) {
       throw EmoncmsApiException('Connection failed: $e');
+    }
+  }
+
+  Future<dynamic> _postFormJson(Uri uri, Map<String, String> formBody) async {
+    try {
+      final response = await _client.post(uri, body: formBody).timeout(_timeout);
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw EmoncmsApiException('Server returned HTTP ${response.statusCode}');
+      }
+      final body = response.body.trim();
+      if (body.isEmpty) {
+        throw const EmoncmsApiException(
+          'Empty response from server (check Read-Write API key permissions)',
+        );
+      }
+      final decoded = jsonDecode(body);
+      if (decoded == false) {
+        throw const EmoncmsApiException(
+          'Request rejected by Emoncms (check Read-Write API key)',
+        );
+      }
+      if (decoded is Map && decoded['success'] == false) {
+        throw EmoncmsApiException(decoded['message']?.toString() ?? 'Emoncms API error');
+      }
+      return decoded;
+    } on EmoncmsApiException {
+      rethrow;
+    } catch (e) {
+      throw EmoncmsApiException('Request failed: $e');
     }
   }
 
@@ -119,7 +162,7 @@ class EmoncmsApi {
   }
 
   /// Builds the WebView URL for an Emoncms App, e.g.:
-  /// `https://emoncms.org/app/view?name=MyHeatpump&readkey=YOUR_KEY`
+  /// `https://emoncms.org/app/view?name=MyHeatpump&readkey=YOUR_KEY&embed=1`
   static Uri buildAppViewUrl(EmoncmsAccount account, String appName) {
     final base = Uri.parse(account.baseUrl);
     final combinedPath = '${base.path.replaceFirst(RegExp(r'/$'), '')}/app/view';
@@ -128,6 +171,7 @@ class EmoncmsApi {
       queryParameters: {
         'name': appName,
         'readkey': account.apiKey.trim(),
+        'embed': '1',
       },
     );
   }
@@ -193,6 +237,54 @@ class EmoncmsApi {
         .map((row) => EmoncmsSavedGraph.fromJson(Map<String, dynamic>.from(row)))
         .where((g) => g.feeds.isNotEmpty)
         .toList();
+  }
+
+  /// Prepares a saved graph payload for Emoncms's `post('data')` (`rawurldecode`)
+  /// handler by URL-encoding the graph name (matching `graph.core.js`).
+  static Map<String, dynamic> _prepareGraphPayload(Map<String, dynamic> payload) {
+    final copy = Map<String, dynamic>.from(payload);
+    final rawName = copy['name']?.toString().trim() ?? '';
+    copy['name'] = Uri.encodeComponent(rawName);
+    return copy;
+  }
+
+  /// Creates a new saved graph via POST /graph/create.json (requires Read-Write API key).
+  /// Returns the newly assigned graph ID if parsed from Emoncms's response message.
+  Future<int?> createSavedGraph(
+    EmoncmsAccount account,
+    Map<String, dynamic> payload,
+  ) async {
+    final uri = _buildWriteUri(account, '/graph/create.json');
+    final prepared = _prepareGraphPayload(payload)..remove('id');
+    final decoded = await _postFormJson(uri, {'data': jsonEncode(prepared)});
+    if (decoded is Map) {
+      final msg = decoded['message']?.toString() ?? '';
+      final match = RegExp(r'graph saved id\s*:\s*(\d+)', caseSensitive: false).firstMatch(msg);
+      if (match != null) {
+        return int.tryParse(match.group(1)!);
+      }
+    }
+    return null;
+  }
+
+  /// Updates (or renames) an existing saved graph via POST /graph/update.json.
+  Future<void> updateSavedGraph(
+    EmoncmsAccount account,
+    int graphId,
+    Map<String, dynamic> payload,
+  ) async {
+    final uri = _buildWriteUri(account, '/graph/update.json');
+    final prepared = _prepareGraphPayload(payload)..['id'] = graphId;
+    await _postFormJson(uri, {
+      'id': '$graphId',
+      'data': jsonEncode(prepared),
+    });
+  }
+
+  /// Deletes an existing saved graph via POST /graph/delete.json.
+  Future<void> deleteSavedGraph(EmoncmsAccount account, int graphId) async {
+    final uri = _buildWriteUri(account, '/graph/delete.json');
+    await _postFormJson(uri, {'id': '$graphId'});
   }
 
   /// Fetches latest values for multiple feed IDs via /feed/fetch.json.

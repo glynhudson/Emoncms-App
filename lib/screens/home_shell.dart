@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../services/app_state.dart';
 import '../widgets/app_drawer.dart';
 import 'accounts_screen.dart';
+import 'apps_screen.dart';
 import 'dashboards_screen.dart';
 import 'emoncms_app_webview_screen.dart';
 import 'feeds_screen.dart';
@@ -17,6 +18,7 @@ class HomeShell extends StatelessWidget {
 
   String get _title => switch (appState.destination) {
         AppDestination.myElectric => 'My Electric',
+        AppDestination.apps => 'Emoncms Apps',
         AppDestination.myElectricFlow => 'My Electric Flow',
         AppDestination.myHeatpump => 'My Heatpump',
         AppDestination.dashboards => 'Dashboards',
@@ -28,6 +30,7 @@ class HomeShell extends StatelessWidget {
 
   Widget _buildBody() => switch (appState.destination) {
         AppDestination.myElectric => MyElectricScreen(appState: appState),
+        AppDestination.apps => AppsScreen(appState: appState),
         AppDestination.myElectricFlow => EmoncmsAppWebViewScreen(
             key: const ValueKey('app_myelectricflow'),
             appState: appState,

@@ -12,6 +12,7 @@ import 'emoncms_api.dart';
 
 enum AppDestination {
   myElectric,
+  apps,
   myElectricFlow,
   myHeatpump,
   dashboards,

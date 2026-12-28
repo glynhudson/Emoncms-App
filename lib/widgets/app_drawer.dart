@@ -112,6 +112,13 @@ class AppDrawer extends StatelessWidget {
           selectedIcon: Icon(Icons.electric_bolt),
           label: Text('My Electric'),
         ),
+        NavigationDrawerDestination(
+          icon: const Icon(Icons.apps_outlined),
+          selectedIcon: const Icon(Icons.apps),
+          label: Text(
+            appState.apps.isEmpty ? 'All Apps' : 'All Apps (${appState.apps.length})',
+          ),
+        ),
         const NavigationDrawerDestination(
           icon: Icon(Icons.solar_power_outlined),
           selectedIcon: Icon(Icons.solar_power),
