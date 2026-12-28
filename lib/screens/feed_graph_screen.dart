@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../models/emoncms_extras.dart';
 import '../models/emoncms_feed.dart';
 import '../services/app_state.dart';
 import '../widgets/stat_card.dart';
@@ -19,10 +20,16 @@ class FeedGraphScreen extends StatefulWidget {
     super.key,
     required this.appState,
     required this.initialFeeds,
+    this.graphTitle,
+    this.savedFeedConfigs = const {},
+    this.initialRange,
   });
 
   final AppState appState;
   final List<EmoncmsFeed> initialFeeds;
+  final String? graphTitle;
+  final Map<int, SavedGraphFeed> savedFeedConfigs;
+  final TimeRangeOption? initialRange;
 
   @override
   State<FeedGraphScreen> createState() => _FeedGraphScreenState();
@@ -30,7 +37,7 @@ class FeedGraphScreen extends StatefulWidget {
 
 class _FeedGraphScreenState extends State<FeedGraphScreen> {
   late List<EmoncmsFeed> _selectedFeeds;
-  TimeRangeOption _range = kStandardTimeRanges[3]; // D (24h)
+  late TimeRangeOption _range;
   Map<int, List<FeedPoint>> _data = {};
   bool _loading = true;
   String? _error;
@@ -39,6 +46,7 @@ class _FeedGraphScreenState extends State<FeedGraphScreen> {
   void initState() {
     super.initState();
     _selectedFeeds = List<EmoncmsFeed>.from(widget.initialFeeds);
+    _range = widget.initialRange ?? kStandardTimeRanges[3]; // D (24h)
     _loadData();
   }
 
@@ -56,14 +64,17 @@ class _FeedGraphScreenState extends State<FeedGraphScreen> {
 
     try {
       final results = await Future.wait(
-        _selectedFeeds.map(
-          (f) => widget.appState.api.fetchFeedData(
+        _selectedFeeds.map((f) {
+          final cfg = widget.savedFeedConfigs[f.id];
+          return widget.appState.api.fetchFeedData(
             account,
             feedId: f.id,
             start: start,
             end: end,
-          ),
-        ),
+            scale: cfg?.scale ?? 1.0,
+            delta: cfg?.delta ?? false,
+          );
+        }),
       );
       if (!mounted) return;
       final map = <int, List<FeedPoint>>{};
@@ -175,27 +186,35 @@ class _FeedGraphScreenState extends State<FeedGraphScreen> {
     }
   }
 
+  Color _colorForFeed(int index, EmoncmsFeed feed) {
+    final savedColor = widget.savedFeedConfigs[feed.id]?.parsedColor;
+    if (savedColor != null) return savedColor;
+    return _seriesPalette[index % _seriesPalette.length];
+  }
+
   @override
   Widget build(BuildContext context) {
     final series = <ChartSeries>[];
     for (var i = 0; i < _selectedFeeds.length; i++) {
       final f = _selectedFeeds[i];
+      final cfg = widget.savedFeedConfigs[f.id];
       series.add(ChartSeries(
-        label: f.name,
+        label: cfg != null && cfg.name.isNotEmpty ? cfg.name : f.name,
         unit: f.unit,
-        color: _seriesPalette[i % _seriesPalette.length],
+        color: _colorForFeed(i, f),
         points: _data[f.id] ?? const [],
-        filled: _selectedFeeds.length == 1,
+        filled: cfg?.fill ?? (_selectedFeeds.length == 1),
       ));
     }
 
+    final title = widget.graphTitle ??
+        (_selectedFeeds.length == 1
+            ? _selectedFeeds.first.name
+            : '${_selectedFeeds.length} Feeds Graph');
+
     return Scaffold(
       appBar: AppBar(
-        title: Text(
-          _selectedFeeds.length == 1
-              ? _selectedFeeds.first.name
-              : '${_selectedFeeds.length} Feeds Graph',
-        ),
+        title: Text(title),
         actions: [
           IconButton(
             icon: const Icon(Icons.compare_arrows),
@@ -247,8 +266,9 @@ class _FeedGraphScreenState extends State<FeedGraphScreen> {
             const SizedBox(height: 16),
             ...List.generate(_selectedFeeds.length, (i) {
               final f = _selectedFeeds[i];
+              final cfg = widget.savedFeedConfigs[f.id];
               final pts = _data[f.id] ?? const [];
-              final color = _seriesPalette[i % _seriesPalette.length];
+              final color = _colorForFeed(i, f);
               double? minV, maxV, avgV;
               if (pts.isNotEmpty) {
                 minV = pts.map((p) => p.value).reduce((a, b) => a < b ? a : b);
@@ -272,7 +292,7 @@ class _FeedGraphScreenState extends State<FeedGraphScreen> {
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              f.name,
+                              cfg != null && cfg.name.isNotEmpty ? cfg.name : f.name,
                               style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                             ),
                           ),

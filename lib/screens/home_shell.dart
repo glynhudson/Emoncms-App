@@ -3,10 +3,11 @@ import 'package:material_ui/material_ui.dart';
 import '../services/app_state.dart';
 import '../widgets/app_drawer.dart';
 import 'accounts_screen.dart';
+import 'dashboards_screen.dart';
+import 'emoncms_app_webview_screen.dart';
 import 'feeds_screen.dart';
-import 'my_electric_flow_screen.dart';
 import 'my_electric_screen.dart';
-import 'my_heatpump_screen.dart';
+import 'saved_graphs_screen.dart';
 import 'settings_screen.dart';
 
 class HomeShell extends StatelessWidget {
@@ -18,16 +19,30 @@ class HomeShell extends StatelessWidget {
         AppDestination.myElectric => 'My Electric',
         AppDestination.myElectricFlow => 'My Electric Flow',
         AppDestination.myHeatpump => 'My Heatpump',
+        AppDestination.dashboards => 'Dashboards',
         AppDestination.allFeeds => 'All Feeds',
+        AppDestination.savedGraphs => 'Saved Graphs',
         AppDestination.accounts => 'Accounts & Setup',
         AppDestination.settings => 'Settings',
       };
 
   Widget _buildBody() => switch (appState.destination) {
         AppDestination.myElectric => MyElectricScreen(appState: appState),
-        AppDestination.myElectricFlow => MyElectricFlowScreen(appState: appState),
-        AppDestination.myHeatpump => MyHeatpumpScreen(appState: appState),
+        AppDestination.myElectricFlow => EmoncmsAppWebViewScreen(
+            key: const ValueKey('app_myelectricflow'),
+            appState: appState,
+            appType: 'myelectricflow',
+            defaultAppName: 'MyElectricFlow',
+          ),
+        AppDestination.myHeatpump => EmoncmsAppWebViewScreen(
+            key: const ValueKey('app_myheatpump'),
+            appState: appState,
+            appType: 'myheatpump',
+            defaultAppName: 'MyHeatpump',
+          ),
+        AppDestination.dashboards => DashboardsScreen(appState: appState),
         AppDestination.allFeeds => FeedsScreen(appState: appState),
+        AppDestination.savedGraphs => SavedGraphsScreen(appState: appState),
         AppDestination.accounts => AccountsScreen(appState: appState),
         AppDestination.settings => SettingsScreen(appState: appState),
       };
@@ -55,7 +70,9 @@ class HomeShell extends StatelessWidget {
         actions: [
           if (account != null &&
               account.isConfigured &&
-              appState.destination != AppDestination.settings)
+              appState.destination != AppDestination.settings &&
+              appState.destination != AppDestination.myElectricFlow &&
+              appState.destination != AppDestination.myHeatpump)
             IconButton(
               icon: appState.loadingFeeds
                   ? const SizedBox(
@@ -64,7 +81,7 @@ class HomeShell extends StatelessWidget {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : const Icon(Icons.refresh),
-              tooltip: 'Refresh feeds',
+              tooltip: 'Refresh data',
               onPressed: appState.loadingFeeds ? null : appState.refreshFeeds,
             ),
         ],

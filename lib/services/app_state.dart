@@ -1,11 +1,12 @@
 import 'dart:io';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../models/emoncms_account.dart';
+import '../models/emoncms_extras.dart';
 import '../models/emoncms_feed.dart';
 import 'emoncms_api.dart';
 
@@ -13,7 +14,9 @@ enum AppDestination {
   myElectric,
   myElectricFlow,
   myHeatpump,
+  dashboards,
   allFeeds,
+  savedGraphs,
   accounts,
   settings,
 }
@@ -34,6 +37,9 @@ class AppState extends ChangeNotifier {
   List<EmoncmsAccount> _accounts = [];
   String? _activeAccountId;
   List<EmoncmsFeed> _feeds = [];
+  List<EmoncmsAppEntry> _apps = [];
+  List<EmoncmsDashboard> _dashboards = [];
+  List<EmoncmsSavedGraph> _savedGraphs = [];
   bool _loadingFeeds = false;
   String? _feedsError;
   bool _keepScreenOn = false;
@@ -52,6 +58,9 @@ class AppState extends ChangeNotifier {
   }
 
   List<EmoncmsFeed> get feeds => List.unmodifiable(_feeds);
+  List<EmoncmsAppEntry> get apps => List.unmodifiable(_apps);
+  List<EmoncmsDashboard> get dashboards => List.unmodifiable(_dashboards);
+  List<EmoncmsSavedGraph> get savedGraphs => List.unmodifiable(_savedGraphs);
   bool get loadingFeeds => _loadingFeeds;
   String? get feedsError => _feedsError;
   bool get keepScreenOn => _keepScreenOn;
@@ -69,7 +78,6 @@ class AppState extends ChangeNotifier {
     final themeIndex = prefs.getInt(_prefsThemeModeKey) ?? ThemeMode.dark.index;
     _themeMode = ThemeMode.values[themeIndex.clamp(0, ThemeMode.values.length - 1)];
 
-    // Automatically migrate saved accounts from legacy Android 2.x Java app on first launch.
     if (_accounts.isEmpty && !(prefs.getBool(_prefsLegacyMigratedKey) ?? false)) {
       await _migrateLegacyAndroidAccounts(prefs);
     }
@@ -135,6 +143,9 @@ class AppState extends ChangeNotifier {
     if (_activeAccountId == id) return;
     _activeAccountId = id;
     _feeds = [];
+    _apps = [];
+    _dashboards = [];
+    _savedGraphs = [];
     _feedsError = null;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefsActiveAccountKey, id);
@@ -175,6 +186,9 @@ class AppState extends ChangeNotifier {
     if (_activeAccountId == id) {
       _activeAccountId = _accounts.isNotEmpty ? _accounts.first.id : null;
       _feeds = [];
+      _apps = [];
+      _dashboards = [];
+      _savedGraphs = [];
       _feedsError = null;
     }
     await _persistAccounts();
@@ -184,10 +198,14 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Refreshes feeds, configured Emoncms apps, dashboards, and saved graphs for the active account.
   Future<void> refreshFeeds() async {
     final account = activeAccount;
     if (account == null || !account.isConfigured) {
       _feeds = [];
+      _apps = [];
+      _dashboards = [];
+      _savedGraphs = [];
       _feedsError = null;
       notifyListeners();
       return;
@@ -205,6 +223,16 @@ class AppState extends ChangeNotifier {
       });
       _feeds = fetched;
       _feedsError = null;
+
+      // Load optional Emoncms modules in parallel without failing feeds if a module isn't installed.
+      final optional = await Future.wait([
+        api.fetchApps(account).catchError((_) => <EmoncmsAppEntry>[]),
+        api.fetchDashboards(account).catchError((_) => <EmoncmsDashboard>[]),
+        api.fetchSavedGraphs(account).catchError((_) => <EmoncmsSavedGraph>[]),
+      ]);
+      _apps = optional[0] as List<EmoncmsAppEntry>;
+      _dashboards = optional[1] as List<EmoncmsDashboard>;
+      _savedGraphs = optional[2] as List<EmoncmsSavedGraph>;
     } catch (e) {
       _feedsError = e.toString();
     } finally {

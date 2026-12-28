@@ -100,7 +100,7 @@ class AppDrawer extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.fromLTRB(28, 10, 16, 6),
           child: Text(
-            'DASHBOARDS',
+            'APPS & DASHBOARDS',
             style: theme.textTheme.labelSmall?.copyWith(
               letterSpacing: 1.1,
               color: theme.colorScheme.onSurfaceVariant,
@@ -122,11 +122,20 @@ class AppDrawer extends StatelessWidget {
           selectedIcon: Icon(Icons.heat_pump),
           label: Text('My Heatpump'),
         ),
+        NavigationDrawerDestination(
+          icon: const Icon(Icons.dashboard_outlined),
+          selectedIcon: const Icon(Icons.dashboard),
+          label: Text(
+            appState.dashboards.isEmpty
+                ? 'Dashboards'
+                : 'Dashboards (${appState.dashboards.length})',
+          ),
+        ),
         const Divider(indent: 16, endIndent: 16),
         Padding(
           padding: const EdgeInsets.fromLTRB(28, 10, 16, 6),
           child: Text(
-            'DATA',
+            'FEEDS & GRAPHS',
             style: theme.textTheme.labelSmall?.copyWith(
               letterSpacing: 1.1,
               color: theme.colorScheme.onSurfaceVariant,
@@ -138,6 +147,15 @@ class AppDrawer extends StatelessWidget {
           selectedIcon: const Icon(Icons.show_chart),
           label: Text(
             appState.feeds.isEmpty ? 'All Feeds' : 'All Feeds (${appState.feeds.length})',
+          ),
+        ),
+        NavigationDrawerDestination(
+          icon: const Icon(Icons.auto_graph_outlined),
+          selectedIcon: const Icon(Icons.auto_graph),
+          label: Text(
+            appState.savedGraphs.isEmpty
+                ? 'Saved Graphs'
+                : 'Saved Graphs (${appState.savedGraphs.length})',
           ),
         ),
         const Divider(indent: 16, endIndent: 16),
