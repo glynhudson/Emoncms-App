@@ -292,7 +292,7 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
       );
       await widget.appState.saveAccount(account);
       if (isFirst) {
-        widget.appState.setDestination(AppDestination.myElectric);
+        widget.appState.setDestination(AppDestination.myElectric, recordHistory: false);
       }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -346,7 +346,7 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
     final isFirst = widget.appState.accounts.isEmpty;
     await widget.appState.saveAccount(account);
     if (isFirst) {
-      widget.appState.setDestination(AppDestination.myElectric);
+      widget.appState.setDestination(AppDestination.myElectric, recordHistory: false);
     }
     if (mounted) {
       Navigator.of(context).pop();

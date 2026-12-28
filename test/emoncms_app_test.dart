@@ -297,4 +297,97 @@ void main() {
       expect(find.byType(AppBar), findsOneWidget);
     });
   });
+
+  group('In-app Back Navigation', () {
+    test('tracks destination history and allows going back until root', () async {
+      SharedPreferences.setMockInitialValues({});
+      final state = AppState();
+      await state.init();
+
+      // App just opened: no history, cannot go back in-app.
+      expect(state.canGoBack, isFalse);
+      expect(state.goBack(), isFalse);
+
+      state.setDestination(AppDestination.myElectric, recordHistory: false);
+      expect(state.canGoBack, isFalse);
+
+      state.setDestination(AppDestination.allFeeds);
+      state.setDestination(AppDestination.savedGraphs);
+      state.setDestination(AppDestination.settings);
+
+      expect(state.destination, AppDestination.settings);
+      expect(state.canGoBack, isTrue);
+
+      expect(state.goBack(), isTrue);
+      expect(state.destination, AppDestination.savedGraphs);
+
+      expect(state.goBack(), isTrue);
+      expect(state.destination, AppDestination.allFeeds);
+
+      expect(state.goBack(), isTrue);
+      expect(state.destination, AppDestination.myElectric);
+
+      // Back at initial root screen — next back press should allow exiting the app.
+      expect(state.canGoBack, isFalse);
+      expect(state.goBack(), isFalse);
+    });
+
+    testWidgets('system back navigates to previous page, closes drawer first, and exits Full Screen first', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final state = AppState();
+      await state.init();
+      state.setDestination(AppDestination.myElectric, recordHistory: false);
+
+      await tester.pumpWidget(EmoncmsApp(appState: state));
+      await tester.pumpAndSettle();
+
+      PopScope findPopScope() =>
+          tester.widget<PopScope>(find.byWidgetPredicate((w) => w is PopScope));
+
+      // Root screen right after launch: PopScope allows exiting the app.
+      expect(findPopScope().canPop, isTrue);
+
+      // Navigate My Electric -> All Feeds -> Settings.
+      state.setDestination(AppDestination.allFeeds);
+      state.setDestination(AppDestination.settings);
+      await tester.pumpAndSettle();
+
+      expect(state.destination, AppDestination.settings);
+      expect(findPopScope().canPop, isFalse);
+
+      // Open drawer, press Back -> closes drawer without changing destination.
+      await tester.tap(find.byTooltip('Open navigation menu'));
+      await tester.pumpAndSettle();
+      expect(find.byType(NavigationDrawer), findsOneWidget);
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(NavigationDrawer), findsNothing);
+      expect(state.destination, AppDestination.settings);
+
+      // Press Back -> returns to All Feeds.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(state.destination, AppDestination.allFeeds);
+
+      // Enter Full Screen on All Feeds via UI button, press Back -> exits Full Screen first.
+      await tester.tap(find.byIcon(Icons.fullscreen));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      expect(state.isFullScreen, isTrue);
+
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      expect(state.isFullScreen, isFalse);
+      expect(state.destination, AppDestination.allFeeds);
+
+      // Press Back again -> returns to My Electric (root).
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(state.destination, AppDestination.myElectric);
+      expect(state.canGoBack, isFalse);
+      expect(findPopScope().canPop, isTrue);
+    });
+  });
 }

@@ -12,12 +12,19 @@ import 'my_electric_screen.dart';
 import 'saved_graphs_screen.dart';
 import 'settings_screen.dart';
 
-class HomeShell extends StatelessWidget {
+class HomeShell extends StatefulWidget {
   const HomeShell({super.key, required this.appState});
 
   final AppState appState;
 
-  String get _title => switch (appState.destination) {
+  @override
+  State<HomeShell> createState() => _HomeShellState();
+}
+
+class _HomeShellState extends State<HomeShell> {
+  final _scaffoldKey = GlobalKey<ScaffoldState>();
+
+  String get _title => switch (widget.appState.destination) {
         AppDestination.myElectric => 'My Electric',
         AppDestination.apps => 'Emoncms Apps',
         AppDestination.myElectricFlow => 'My Electric Flow',
@@ -29,84 +36,102 @@ class HomeShell extends StatelessWidget {
         AppDestination.settings => 'Settings',
       };
 
-  Widget _buildBody() => switch (appState.destination) {
-        AppDestination.myElectric => MyElectricScreen(appState: appState),
-        AppDestination.apps => AppsScreen(appState: appState),
+  Widget _buildBody() => switch (widget.appState.destination) {
+        AppDestination.myElectric => MyElectricScreen(appState: widget.appState),
+        AppDestination.apps => AppsScreen(appState: widget.appState),
         AppDestination.myElectricFlow => EmoncmsAppWebViewScreen(
             key: const ValueKey('app_myelectricflow'),
-            appState: appState,
+            appState: widget.appState,
             appType: 'myelectricflow',
             defaultAppName: 'MyElectricFlow',
           ),
         AppDestination.myHeatpump => EmoncmsAppWebViewScreen(
             key: const ValueKey('app_myheatpump'),
-            appState: appState,
+            appState: widget.appState,
             appType: 'myheatpump',
             defaultAppName: 'MyHeatpump',
           ),
-        AppDestination.dashboards => DashboardsScreen(appState: appState),
-        AppDestination.allFeeds => FeedsScreen(appState: appState),
-        AppDestination.savedGraphs => SavedGraphsScreen(appState: appState),
-        AppDestination.accounts => AccountsScreen(appState: appState),
-        AppDestination.settings => SettingsScreen(appState: appState),
+        AppDestination.dashboards => DashboardsScreen(appState: widget.appState),
+        AppDestination.allFeeds => FeedsScreen(appState: widget.appState),
+        AppDestination.savedGraphs => SavedGraphsScreen(appState: widget.appState),
+        AppDestination.accounts => AccountsScreen(appState: widget.appState),
+        AppDestination.settings => SettingsScreen(appState: widget.appState),
       };
 
   @override
   Widget build(BuildContext context) {
+    final appState = widget.appState;
     final account = appState.activeAccount;
     final isFullScreen = appState.isFullScreen;
     final showFullScreenAction = appState.destination != AppDestination.accounts &&
         appState.destination != AppDestination.settings;
+    final shouldInterceptBack = isFullScreen || appState.canGoBack;
 
-    return Scaffold(
-      appBar: isFullScreen
-          ? null
-          : AppBar(
-              title: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(_title),
+    return PopScope(
+      canPop: !shouldInterceptBack,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_scaffoldKey.currentState?.isDrawerOpen ?? false) {
+          _scaffoldKey.currentState?.closeDrawer();
+          return;
+        }
+        if (appState.isFullScreen) {
+          appState.setFullScreen(false);
+          return;
+        }
+        appState.goBack();
+      },
+      child: Scaffold(
+        key: _scaffoldKey,
+        appBar: isFullScreen
+            ? null
+            : AppBar(
+                title: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(_title),
+                    if (account != null &&
+                        appState.destination != AppDestination.accounts &&
+                        appState.destination != AppDestination.settings)
+                      Text(
+                        account.name,
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            ),
+                      ),
+                  ],
+                ),
+                actions: [
+                  if (showFullScreenAction) FullScreenToggleButton(appState: appState),
                   if (account != null &&
-                      appState.destination != AppDestination.accounts &&
-                      appState.destination != AppDestination.settings)
-                    Text(
-                      account.name,
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
-                          ),
+                      account.isConfigured &&
+                      appState.destination != AppDestination.settings &&
+                      appState.destination != AppDestination.myElectricFlow &&
+                      appState.destination != AppDestination.myHeatpump)
+                    IconButton(
+                      icon: appState.loadingFeeds
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.refresh),
+                      tooltip: 'Refresh data',
+                      onPressed: appState.loadingFeeds ? null : appState.refreshFeeds,
                     ),
                 ],
               ),
-              actions: [
-                if (showFullScreenAction) FullScreenToggleButton(appState: appState),
-                if (account != null &&
-                    account.isConfigured &&
-                    appState.destination != AppDestination.settings &&
-                    appState.destination != AppDestination.myElectricFlow &&
-                    appState.destination != AppDestination.myHeatpump)
-                  IconButton(
-                    icon: appState.loadingFeeds
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.refresh),
-                    tooltip: 'Refresh data',
-                    onPressed: appState.loadingFeeds ? null : appState.refreshFeeds,
-                  ),
-              ],
-            ),
-      drawer: isFullScreen
-          ? null
-          : AppDrawer(
-              appState: appState,
-              onSelectDestination: appState.setDestination,
-            ),
-      body: FullScreenExitOverlay(
-        appState: appState,
-        interceptBack: true,
-        child: _buildBody(),
+        drawer: isFullScreen
+            ? null
+            : AppDrawer(
+                appState: appState,
+                onSelectDestination: appState.setDestination,
+              ),
+        body: FullScreenExitOverlay(
+          appState: appState,
+          interceptBack: false,
+          child: _buildBody(),
+        ),
       ),
     );
   }
