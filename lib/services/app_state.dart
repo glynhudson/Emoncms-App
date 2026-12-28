@@ -44,6 +44,7 @@ class AppState extends ChangeNotifier {
   bool _loadingFeeds = false;
   String? _feedsError;
   bool _keepScreenOn = false;
+  bool _isFullScreen = false;
   int _refreshSeconds = 10;
   ThemeMode _themeMode = ThemeMode.dark;
   AppDestination _destination = AppDestination.myElectric;
@@ -65,6 +66,8 @@ class AppState extends ChangeNotifier {
   bool get loadingFeeds => _loadingFeeds;
   String? get feedsError => _feedsError;
   bool get keepScreenOn => _keepScreenOn;
+  bool get isFullScreen => _isFullScreen;
+  bool get effectiveKeepScreenOn => _keepScreenOn || _isFullScreen;
   int get refreshSeconds => _refreshSeconds;
   ThemeMode get themeMode => _themeMode;
   AppDestination get destination => _destination;
@@ -250,6 +253,19 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Enables or disables immersive Full Screen mode.
+  /// Automatically enables Keep Screen On (wakelock) while active and restores
+  /// the user's saved Keep Screen On preference when exiting Full Screen.
+  Future<void> setFullScreen(bool enabled) async {
+    if (_isFullScreen == enabled) return;
+    _isFullScreen = enabled;
+    notifyListeners();
+    await _applySystemUiMode();
+    await _applyWakelock();
+  }
+
+  Future<void> toggleFullScreen() => setFullScreen(!_isFullScreen);
+
   Future<void> setRefreshSeconds(int seconds) async {
     _refreshSeconds = seconds;
     final prefs = await SharedPreferences.getInstance();
@@ -264,9 +280,20 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _applySystemUiMode() async {
+    try {
+      await SystemChrome.setEnabledSystemUIMode(
+        _isFullScreen ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+      );
+    } catch (_) {
+      // Ignored on platforms/tests where system UI chrome is unavailable.
+    }
+  }
+
   Future<void> _applyWakelock() async {
     try {
-      await WakelockPlus.toggle(enable: _keepScreenOn).timeout(const Duration(seconds: 2));
+      await WakelockPlus.toggle(enable: effectiveKeepScreenOn)
+          .timeout(const Duration(seconds: 2));
     } catch (_) {
       // Ignored on platforms/tests without wakelock plugin.
     }

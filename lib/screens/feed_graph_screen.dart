@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/emoncms_extras.dart';
 import '../models/emoncms_feed.dart';
 import '../services/app_state.dart';
+import '../widgets/full_screen_overlay.dart';
 import '../widgets/stat_card.dart';
 import '../widgets/time_series_chart.dart';
 import '../widgets/write_access_dialog.dart';
@@ -542,170 +543,183 @@ class _FeedGraphScreenState extends State<FeedGraphScreen> {
             ? _selectedFeeds.first.name
             : '${_selectedFeeds.length} Feeds Graph');
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(title),
-        actions: [
-          IconButton(
-            icon: _saving
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.save_outlined),
-            tooltip: _savedGraph != null ? 'Save / update graph' : 'Save as new graph',
-            onPressed: _saving ? null : () => _saveGraph(),
-          ),
-          IconButton(
-            icon: const Icon(Icons.compare_arrows),
-            tooltip: 'Add / select feeds',
-            onPressed: _saving ? null : _pickCompareFeeds,
-          ),
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            tooltip: 'Refresh',
-            onPressed: _loadData,
-          ),
-          if (_savedGraph != null)
-            PopupMenuButton<_GraphMenuAction>(
-              onSelected: (action) {
-                switch (action) {
-                  case _GraphMenuAction.rename:
-                    _renameSavedGraph();
-                  case _GraphMenuAction.saveAsNew:
-                    _saveGraph(forceSaveAsNew: true);
-                  case _GraphMenuAction.delete:
-                    _deleteSavedGraph();
-                }
-              },
-              itemBuilder: (_) => const [
-                PopupMenuItem(
-                  value: _GraphMenuAction.rename,
-                  child: ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.drive_file_rename_outline),
-                    title: Text('Rename graph'),
-                  ),
-                ),
-                PopupMenuItem(
-                  value: _GraphMenuAction.saveAsNew,
-                  child: ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.copy_outlined),
-                    title: Text('Save as new copy'),
-                  ),
-                ),
-                PopupMenuItem(
-                  value: _GraphMenuAction.delete,
-                  child: ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.delete_outline, color: Colors.redAccent),
-                    title: Text('Delete graph', style: TextStyle(color: Colors.redAccent)),
-                  ),
-                ),
-              ],
-            ),
-        ],
-      ),
-      body: RefreshIndicator(
-        onRefresh: _loadData,
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            TimeRangeBar(
-              selected: _range,
-              onSelected: (opt) {
-                setState(() => _range = opt);
-                _loadData();
-              },
-            ),
-            const SizedBox(height: 12),
-            if (_loading)
-              const SizedBox(
-                height: 280,
-                child: Center(child: CircularProgressIndicator()),
-              )
-            else if (_error != null)
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(_error!, style: const TextStyle(color: Colors.redAccent)),
-                ),
-              )
-            else
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 16, 16, 12),
-                  child: TimeSeriesChart(
-                    series: series,
-                    height: 300,
-                  ),
-                ),
-              ),
-            const SizedBox(height: 16),
-            ...List.generate(_selectedFeeds.length, (i) {
-              final f = _selectedFeeds[i];
-              final cfg = _savedFeedConfigs[f.id];
-              final pts = _data[f.id] ?? const [];
-              final color = _colorForFeed(i, f);
-              double? minV, maxV, avgV;
-              if (pts.isNotEmpty) {
-                minV = pts.map((p) => p.value).reduce((a, b) => a < b ? a : b);
-                maxV = pts.map((p) => p.value).reduce((a, b) => a > b ? a : b);
-                avgV = pts.map((p) => p.value).reduce((a, b) => a + b) / pts.length;
-              }
-              return Card(
-                margin: const EdgeInsets.only(bottom: 10),
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            width: 10,
-                            height: 10,
-                            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              cfg != null && cfg.name.isNotEmpty ? cfg.name : f.name,
-                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+    return ListenableBuilder(
+      listenable: widget.appState,
+      builder: (context, _) {
+        final isFull = widget.appState.isFullScreen;
+        return Scaffold(
+          appBar: isFull
+              ? null
+              : AppBar(
+                  title: Text(title),
+                  actions: [
+                    FullScreenToggleButton(appState: widget.appState),
+                    IconButton(
+                      icon: _saving
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.save_outlined),
+                      tooltip: _savedGraph != null ? 'Save / update graph' : 'Save as new graph',
+                      onPressed: _saving ? null : () => _saveGraph(),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.compare_arrows),
+                      tooltip: 'Add / select feeds',
+                      onPressed: _saving ? null : _pickCompareFeeds,
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.refresh),
+                      tooltip: 'Refresh',
+                      onPressed: _loadData,
+                    ),
+                    if (_savedGraph != null)
+                      PopupMenuButton<_GraphMenuAction>(
+                        onSelected: (action) {
+                          switch (action) {
+                            case _GraphMenuAction.rename:
+                              _renameSavedGraph();
+                            case _GraphMenuAction.saveAsNew:
+                              _saveGraph(forceSaveAsNew: true);
+                            case _GraphMenuAction.delete:
+                              _deleteSavedGraph();
+                          }
+                        },
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(
+                            value: _GraphMenuAction.rename,
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.drive_file_rename_outline),
+                              title: Text('Rename graph'),
                             ),
                           ),
-                          Text(
-                            f.formattedValue,
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              color: color,
-                              fontSize: 15,
+                          PopupMenuItem(
+                            value: _GraphMenuAction.saveAsNew,
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.copy_outlined),
+                              title: Text('Save as new copy'),
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: _GraphMenuAction.delete,
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.delete_outline, color: Colors.redAccent),
+                              title: Text('Delete graph', style: TextStyle(color: Colors.redAccent)),
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 8),
-                      Text(
-                        pts.isEmpty
-                            ? 'Feed #${f.id} • No samples in range'
-                            : 'Min: ${_fmt(minV!)}  •  Avg: ${_fmt(avgV!)}  •  Max: ${_fmt(maxV!)} ${f.unit}  (${pts.length} pts)',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: Theme.of(context).colorScheme.onSurfaceVariant,
-                            ),
-                      ),
-                    ],
-                  ),
+                  ],
                 ),
-              );
-            }),
-          ],
-        ),
-      ),
+          body: FullScreenExitOverlay(
+            appState: widget.appState,
+            interceptBack: true,
+            child: RefreshIndicator(
+              onRefresh: _loadData,
+              child: ListView(
+                padding: EdgeInsets.fromLTRB(16, isFull ? 24 : 16, 16, 16),
+                children: [
+                  TimeRangeBar(
+                    selected: _range,
+                    onSelected: (opt) {
+                      setState(() => _range = opt);
+                      _loadData();
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  if (_loading)
+                    const SizedBox(
+                      height: 280,
+                      child: Center(child: CircularProgressIndicator()),
+                    )
+                  else if (_error != null)
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text(_error!, style: const TextStyle(color: Colors.redAccent)),
+                      ),
+                    )
+                  else
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 16, 16, 12),
+                        child: TimeSeriesChart(
+                          series: series,
+                          height: isFull ? 360 : 300,
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 16),
+                  ...List.generate(_selectedFeeds.length, (i) {
+                    final f = _selectedFeeds[i];
+                    final cfg = _savedFeedConfigs[f.id];
+                    final pts = _data[f.id] ?? const [];
+                    final color = _colorForFeed(i, f);
+                    double? minV, maxV, avgV;
+                    if (pts.isNotEmpty) {
+                      minV = pts.map((p) => p.value).reduce((a, b) => a < b ? a : b);
+                      maxV = pts.map((p) => p.value).reduce((a, b) => a > b ? a : b);
+                      avgV = pts.map((p) => p.value).reduce((a, b) => a + b) / pts.length;
+                    }
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Container(
+                                  width: 10,
+                                  height: 10,
+                                  decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    cfg != null && cfg.name.isNotEmpty ? cfg.name : f.name,
+                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                                  ),
+                                ),
+                                Text(
+                                  f.formattedValue,
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: color,
+                                    fontSize: 15,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              pts.isEmpty
+                                  ? 'Feed #${f.id} • No samples in range'
+                                  : 'Min: ${_fmt(minV!)}  •  Avg: ${_fmt(avgV!)}  •  Max: ${_fmt(maxV!)} ${f.unit}  (${pts.length} pts)',
+                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                  ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
