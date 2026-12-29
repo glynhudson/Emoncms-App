@@ -14,10 +14,14 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MIGRATION_CHANNEL)
             .setMethodCallHandler { call, result ->
-                if (call.method == "readLegacyAccounts") {
-                    result.success(readLegacyAccounts())
-                } else {
-                    result.notImplemented()
+                when (call.method) {
+                    "readLegacyAccounts" -> result.success(readLegacyAccounts())
+                    "refreshWidgets" -> {
+                        SingleFeedWidgetProvider.refreshAll(applicationContext)
+                        MultiFeedWidgetProvider.refreshAll(applicationContext)
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
                 }
             }
     }
