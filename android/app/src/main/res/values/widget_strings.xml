@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_single_label">Emoncms Single Feed</string>
+    <string name="widget_single_description">Display a live Emoncms feed value on your home screen</string>
+    <string name="widget_multi_label">Emoncms Multi-Feed Summary</string>
+    <string name="widget_multi_description">Display up to 6 live Emoncms feeds in one home screen card</string>
+</resources>

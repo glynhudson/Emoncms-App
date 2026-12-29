@@ -261,12 +261,18 @@ class AppState extends ChangeNotifier {
       _apps = optional[0] as List<EmoncmsAppEntry>;
       _dashboards = optional[1] as List<EmoncmsDashboard>;
       _savedGraphs = optional[2] as List<EmoncmsSavedGraph>;
+      _refreshAndroidHomeWidgets();
     } catch (e) {
       _feedsError = e.toString();
     } finally {
       _loadingFeeds = false;
       notifyListeners();
     }
+  }
+
+  void _refreshAndroidHomeWidgets() {
+    if (!Platform.isAndroid) return;
+    _migrationChannel.invokeMethod<void>('refreshWidgets').catchError((_) {});
   }
 
   Future<void> setKeepScreenOn(bool enabled) async {
