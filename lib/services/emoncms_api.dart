@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import '../models/emoncms_account.dart';
 import '../models/emoncms_extras.dart';
 import '../models/emoncms_feed.dart';
+import '../utils/gravatar.dart';
 
 class EmoncmsApiException implements Exception {
   const EmoncmsApiException(this.message);
@@ -105,7 +106,8 @@ class EmoncmsApi {
   }
 
   /// Authenticates with Emoncms username & password via POST /user/auth.json
-  /// and returns the account's Read API key (and optional Write key).
+  /// and returns the account's Read API key, optional Write key, and best-effort
+  /// Gravatar SHA-256 hash from the user's Emoncms profile.
   Future<EmoncmsAuthResult> authenticate({
     required String host,
     required bool useSsl,
@@ -149,16 +151,103 @@ class EmoncmsApi {
       if (readKey.isEmpty) {
         throw const EmoncmsApiException('Server did not return a read API key');
       }
+
+      // Best-effort fetch of the Emoncms profile's Gravatar address via interactive session.
+      String? gravatarHash = GravatarHelper.hashFromAddress(decoded['gravatar']?.toString());
+      gravatarHash ??= await _fetchGravatarViaInteractiveLogin(base, username.trim(), password);
+
       return EmoncmsAuthResult(
         userId: int.tryParse(decoded['userid']?.toString() ?? '') ?? 0,
         readApiKey: readKey,
         writeApiKey: decoded['apikey_write']?.toString().trim(),
+        gravatarHash: gravatarHash,
       );
     } on EmoncmsApiException {
       rethrow;
     } catch (e) {
       throw EmoncmsApiException('Login failed: $e');
     }
+  }
+
+  Future<String?> _fetchGravatarViaInteractiveLogin(
+    Uri base,
+    String username,
+    String password,
+  ) async {
+    final prefix = base.path.replaceFirst(RegExp(r'/$'), '');
+    try {
+      final loginResp = await _client.post(
+        base.replace(path: '$prefix/user/login.json'),
+        body: {
+          'username': username,
+          'password': password,
+          'rememberme': '0',
+        },
+      ).timeout(const Duration(seconds: 6));
+
+      final setCookie = loginResp.headers['set-cookie'];
+      if (setCookie == null || setCookie.trim().isEmpty) return null;
+
+      // Extract cookie name=value pairs from Set-Cookie header(s).
+      final cookiePairs = RegExp(r'(?:^|,)\s*([^=;\s]+=[^;,\s]+)')
+          .allMatches(setCookie)
+          .map((m) => m.group(1)!)
+          .where((p) {
+            final lower = p.toLowerCase();
+            return !lower.startsWith('path=') &&
+                !lower.startsWith('domain=') &&
+                !lower.startsWith('expires=') &&
+                !lower.startsWith('max-age=') &&
+                !lower.startsWith('samesite=');
+          })
+          .toList();
+      if (cookiePairs.isEmpty) return null;
+      final cookieHeader = cookiePairs.join('; ');
+
+      final profileResp = await _client
+          .get(
+            base.replace(path: '$prefix/user/get.json'),
+            headers: {'Cookie': cookieHeader},
+          )
+          .timeout(const Duration(seconds: 6));
+
+      // Best-effort clean logout of the temporary session.
+      _client
+          .post(
+            base.replace(path: '$prefix/user/logout.json'),
+            headers: {'Cookie': cookieHeader},
+          )
+          .catchError((_) => http.Response('', 200));
+
+      if (profileResp.statusCode < 200 || profileResp.statusCode >= 300) return null;
+      final decoded = jsonDecode(profileResp.body);
+      if (decoded is Map && decoded['success'] != false) {
+        final rawGravatar = decoded['gravatar']?.toString().trim();
+        return GravatarHelper.hashFromAddress(rawGravatar);
+      }
+    } catch (_) {
+      // Optional best-effort lookup; ignore errors cleanly.
+    }
+    return null;
+  }
+
+  /// Best-effort fetch of the account's Gravatar SHA-256 hash via /user/get.json
+  /// (supported on older/self-hosted Emoncms installs that permit API-key profile reads).
+  Future<String?> fetchGravatarHash(EmoncmsAccount account) async {
+    final key = account.canWrite ? account.writeApiKey!.trim() : account.apiKey.trim();
+    if (key.isEmpty) return null;
+    try {
+      final base = Uri.parse(account.baseUrl);
+      final combinedPath = '${base.path.replaceFirst(RegExp(r'/$'), '')}/user/get.json';
+      final uri = base.replace(path: combinedPath, queryParameters: {'apikey': key});
+      final decoded = await _getJson(uri);
+      if (decoded is Map) {
+        return GravatarHelper.hashFromAddress(decoded['gravatar']?.toString());
+      }
+    } catch (_) {
+      // Newer emoncms.org restricts /user/get.json to interactive logins; ignore cleanly.
+    }
+    return null;
   }
 
   /// Builds the WebView URL for an Emoncms App, e.g.:

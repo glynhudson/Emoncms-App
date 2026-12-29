@@ -5,11 +5,13 @@ class EmoncmsAuthResult {
     required this.userId,
     required this.readApiKey,
     this.writeApiKey,
+    this.gravatarHash,
   });
 
   final int userId;
   final String readApiKey;
   final String? writeApiKey;
+  final String? gravatarHash;
 }
 
 class EmoncmsAppEntry {

@@ -6,6 +6,7 @@ import 'package:emoncms_app/models/emoncms_extras.dart';
 import 'package:emoncms_app/models/emoncms_feed.dart';
 import 'package:emoncms_app/services/app_state.dart';
 import 'package:emoncms_app/services/emoncms_api.dart';
+import 'package:emoncms_app/utils/gravatar.dart';
 import 'package:emoncms_app/widgets/emoncms_web_view.dart';
 import 'package:emoncms_app/widgets/full_screen_overlay.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -401,6 +402,84 @@ void main() {
       expect(state.destination, AppDestination.myElectric);
       expect(state.canGoBack, isFalse);
       expect(findPopScope().canPop, isTrue);
+    });
+  });
+
+  group('Gravatar Account Logo', () {
+    test('computes RFC SHA-256 hash, normalizes case/whitespace, and builds d=404 URL', () {
+      // Standard SHA-256 test vector for "abc"
+      expect(
+        GravatarHelper.sha256Hex('abc'),
+        'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+      );
+      // Official Gravatar SHA-256 example ("MyEmailAddress@example.com")
+      const expected = '84059b07d4be67b806386c0aad8070a23f18836bbaae342275dc0a83414c32ee';
+      expect(GravatarHelper.hashFromAddress('  MyEmailAddress@example.com  '), expected);
+      expect(GravatarHelper.hashFromAddress(''), isNull);
+
+      final url = GravatarHelper.buildAvatarUrl(expected, size: 128);
+      expect(
+        url.toString(),
+        'https://www.gravatar.com/avatar/$expected?s=128&d=404&r=g',
+      );
+    });
+
+    test('persists gravatarHash on EmoncmsAccount and fetches it during password login', () async {
+      final client = MockClient((req) async {
+        if (req.url.path.endsWith('/user/auth.json')) {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'userid': 42,
+              'apikey_read': 'read_123',
+              'apikey_write': 'write_456',
+            }),
+            200,
+          );
+        }
+        if (req.url.path.endsWith('/user/login.json')) {
+          return http.Response(
+            jsonEncode({'success': true}),
+            200,
+            headers: {'set-cookie': 'EMONCMS_SESSID=abc123; path=/; HttpOnly'},
+          );
+        }
+        if (req.url.path.endsWith('/user/get.json')) {
+          expect(req.headers['Cookie'], contains('EMONCMS_SESSID=abc123'));
+          return http.Response(
+            jsonEncode({'id': '42', 'gravatar': 'MyEmailAddress@example.com'}),
+            200,
+          );
+        }
+        if (req.url.path.endsWith('/user/logout.json')) {
+          return http.Response(jsonEncode({'success': true}), 200);
+        }
+        return http.Response('not found', 404);
+      });
+
+      final api = EmoncmsApi(client: client);
+      final auth = await api.authenticate(
+        host: 'emoncms.org',
+        useSsl: true,
+        username: 'demo',
+        password: 'secret',
+      );
+      expect(
+        auth.gravatarHash,
+        '84059b07d4be67b806386c0aad8070a23f18836bbaae342275dc0a83414c32ee',
+      );
+
+      final account = EmoncmsAccount(
+        id: '1',
+        name: 'Home',
+        host: 'emoncms.org',
+        apiKey: auth.readApiKey,
+        writeApiKey: auth.writeApiKey,
+        gravatarHash: auth.gravatarHash,
+      );
+      final roundTrip = EmoncmsAccount.decodeList(EmoncmsAccount.encodeList([account])).first;
+      expect(roundTrip.gravatarHash, auth.gravatarHash);
+      expect(roundTrip.gravatarUrl?.queryParameters['d'], '404');
     });
   });
 }
