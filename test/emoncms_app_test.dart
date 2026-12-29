@@ -6,6 +6,7 @@ import 'package:emoncms_app/models/emoncms_extras.dart';
 import 'package:emoncms_app/models/emoncms_feed.dart';
 import 'package:emoncms_app/services/app_state.dart';
 import 'package:emoncms_app/services/emoncms_api.dart';
+import 'package:emoncms_app/widgets/emoncms_web_view.dart';
 import 'package:emoncms_app/widgets/full_screen_overlay.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -89,6 +90,11 @@ void main() {
         EmoncmsApi.buildDashboardViewUrl(account, dash).toString(),
         'https://emoncms.org/dashboard/view?id=42&readkey=82a1cb1cf5b17b6e9dd419edc6a17970&embed=1',
       );
+    });
+
+    test('embedFixupJs hides Emoncms menu-top and loads missing Theme/css/svg-icons.css', () {
+      expect(EmoncmsWebView.embedFixupJs, contains('.menu-top'));
+      expect(EmoncmsWebView.embedFixupJs, contains('Theme/css/svg-icons.css'));
     });
   });
 

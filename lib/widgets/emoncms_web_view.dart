@@ -14,6 +14,38 @@ class EmoncmsWebView extends StatefulWidget {
   final ValueChanged<WebViewController>? onControllerReady;
   final bool hideSiteChrome;
 
+  /// JavaScript run after page load to:
+  /// 1. Hide Emoncms site chrome (`.menu-top`, `#topnav`, `#footer`) if present.
+  /// 2. Load `Theme/css/svg-icons.css` when omitted by Emoncms `Theme/embed.php`,
+  ///    restoring zoom (+/-), pan (</>), calendar, bar-chart, and wrench icons.
+  static const embedFixupJs = r'''
+    (function() {
+      var head = document.head || document.documentElement;
+      if (!head) return;
+
+      if (!document.getElementById('emoncms-app-embed-css')) {
+        var style = document.createElement('style');
+        style.id = 'emoncms-app-embed-css';
+        style.textContent = '.menu-top, #topnav, .navbar-fixed-top, .emoncms-navbar, header.navbar, #footer { display: none !important; } body { padding-top: 0 !important; }';
+        head.appendChild(style);
+      }
+
+      var hasSvgIcons = Array.prototype.some.call(
+        document.querySelectorAll('link[rel="stylesheet"]'),
+        function(link) { return (link.getAttribute('href') || '').indexOf('svg-icons.css') !== -1; }
+      );
+      if (!hasSvgIcons && !document.getElementById('emoncms-app-svg-icons')) {
+        var basePath = (typeof window.path === 'string' && window.path.length > 0) ? window.path : '/';
+        if (basePath.charAt(basePath.length - 1) !== '/') basePath += '/';
+        var link = document.createElement('link');
+        link.id = 'emoncms-app-svg-icons';
+        link.rel = 'stylesheet';
+        link.href = basePath + 'Theme/css/svg-icons.css';
+        head.appendChild(link);
+      }
+    })();
+  ''';
+
   @override
   State<EmoncmsWebView> createState() => _EmoncmsWebViewState();
 }
@@ -22,16 +54,6 @@ class _EmoncmsWebViewState extends State<EmoncmsWebView> {
   late final WebViewController _controller;
   int _progress = 0;
   String? _error;
-
-  static const _hideChromeJs = r'''
-    (function() {
-      if (document.getElementById('emoncms-app-embed-css')) return;
-      var style = document.createElement('style');
-      style.id = 'emoncms-app-embed-css';
-      style.textContent = '#topnav, .navbar-fixed-top, .emoncms-navbar, header.navbar, #footer { display: none !important; } body { padding-top: 0 !important; }';
-      if (document.head) document.head.appendChild(style);
-    })();
-  ''';
 
   @override
   void initState() {
@@ -54,7 +76,7 @@ class _EmoncmsWebViewState extends State<EmoncmsWebView> {
           },
           onPageFinished: (_) {
             if (widget.hideSiteChrome) {
-              _controller.runJavaScript(_hideChromeJs).catchError((_) {});
+              _controller.runJavaScript(EmoncmsWebView.embedFixupJs).catchError((_) {});
             }
             if (mounted) setState(() => _progress = 100);
           },
