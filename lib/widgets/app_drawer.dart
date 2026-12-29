@@ -34,11 +34,27 @@ class AppDrawer extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  AccountAvatar(
-                    account: active,
-                    size: 42,
-                    useBoltDefault: true,
+                  ClipRRect(
                     borderRadius: BorderRadius.circular(12),
+                    child: Image.asset(
+                      'assets/images/emoncms_logo.png',
+                      width: 42,
+                      height: 42,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => Container(
+                        width: 42,
+                        height: 42,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF3399FF).withValues(alpha: 0.18),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: const Icon(
+                          Icons.bolt_rounded,
+                          color: Color(0xFF3399FF),
+                          size: 26,
+                        ),
+                      ),
+                    ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -46,7 +62,7 @@ class AppDrawer extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          active != null ? active.name : 'Emoncms',
+                          'Emoncms',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.titleMedium?.copyWith(
@@ -67,14 +83,14 @@ class AppDrawer extends StatelessWidget {
                 ],
               ),
               if (appState.accounts.length > 1) ...[
-                const SizedBox(height: 12),
+                const SizedBox(height: 14),
                 DropdownButtonFormField<String>(
                   initialValue: active?.id,
                   isDense: true,
                   isExpanded: true,
                   decoration: InputDecoration(
                     labelText: 'Active Account',
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                   ),
                   items: appState.accounts
@@ -84,11 +100,11 @@ class AppDrawer extends StatelessWidget {
                               children: [
                                 AccountAvatar(
                                   account: a,
-                                  size: 22,
+                                  size: 26,
                                   useBoltDefault: true,
-                                  borderRadius: BorderRadius.circular(6),
+                                  borderRadius: BorderRadius.circular(7),
                                 ),
-                                const SizedBox(width: 8),
+                                const SizedBox(width: 10),
                                 Expanded(
                                   child: Text(a.name, overflow: TextOverflow.ellipsis),
                                 ),
@@ -101,6 +117,48 @@ class AppDrawer extends StatelessWidget {
                       appState.selectAccount(id);
                     }
                   },
+                ),
+              ] else if (active != null) ...[
+                const SizedBox(height: 14),
+                InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () {
+                    Navigator.of(context).pop();
+                    onSelectDestination(AppDestination.accounts);
+                  },
+                  child: InputDecorator(
+                    decoration: InputDecoration(
+                      labelText: 'Active Account',
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    child: Row(
+                      children: [
+                        AccountAvatar(
+                          account: active,
+                          size: 26,
+                          useBoltDefault: true,
+                          borderRadius: BorderRadius.circular(7),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            active.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                        Icon(
+                          Icons.chevron_right,
+                          size: 18,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ],
             ],
