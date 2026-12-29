@@ -6,6 +6,7 @@ import 'package:emoncms_app/models/emoncms_extras.dart';
 import 'package:emoncms_app/models/emoncms_feed.dart';
 import 'package:emoncms_app/services/app_state.dart';
 import 'package:emoncms_app/services/emoncms_api.dart';
+import 'package:emoncms_app/widgets/full_screen_overlay.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -267,11 +268,12 @@ void main() {
       expect(state.effectiveKeepScreenOn, isFalse);
     });
 
-    testWidgets('Full Screen toggle hides AppBar and shows Exit Full Screen button', (tester) async {
+    testWidgets('Full Screen hides AppBar and exit button, shows hint, and exits on top swipe down',
+        (tester) async {
       SharedPreferences.setMockInitialValues({});
       final state = AppState();
       await state.init();
-      state.setDestination(AppDestination.myElectric);
+      state.setDestination(AppDestination.myElectric, recordHistory: false);
 
       await tester.pumpWidget(EmoncmsApp(appState: state));
       await tester.pumpAndSettle();
@@ -281,14 +283,19 @@ void main() {
 
       await tester.tap(find.byIcon(Icons.fullscreen));
       await tester.pump();
-      await tester.pump(const Duration(seconds: 3));
+      await tester.pump(const Duration(milliseconds: 300));
 
       expect(state.isFullScreen, isTrue);
       expect(state.effectiveKeepScreenOn, isTrue);
       expect(find.byType(AppBar), findsNothing);
-      expect(find.byIcon(Icons.fullscreen_exit), findsOneWidget);
+      expect(find.byIcon(Icons.fullscreen_exit), findsNothing);
+      expect(find.text(kFullScreenEnabledMessage), findsOneWidget);
 
-      await tester.tap(find.byIcon(Icons.fullscreen_exit));
+      // Let wakelock timeout and SnackBar settle.
+      await tester.pump(const Duration(seconds: 4));
+
+      // Swipe down from the top of the screen to exit Full Screen.
+      await tester.drag(find.byKey(FullScreenExitOverlay.swipeZoneKey), const Offset(0, 80));
       await tester.pump();
       await tester.pump(const Duration(seconds: 3));
 
