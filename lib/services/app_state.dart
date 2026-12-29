@@ -48,6 +48,8 @@ class AppState extends ChangeNotifier {
   int _refreshSeconds = 10;
   ThemeMode _themeMode = ThemeMode.dark;
   AppDestination _destination = AppDestination.myElectric;
+  final List<AppDestination> _navigationHistory = [];
+  static const _maxNavigationHistory = 50;
   bool _initialized = false;
 
   List<EmoncmsAccount> get accounts => List.unmodifiable(_accounts);
@@ -71,6 +73,7 @@ class AppState extends ChangeNotifier {
   int get refreshSeconds => _refreshSeconds;
   ThemeMode get themeMode => _themeMode;
   AppDestination get destination => _destination;
+  bool get canGoBack => _navigationHistory.isNotEmpty;
   bool get initialized => _initialized;
 
   Future<void> init() async {
@@ -137,10 +140,29 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void setDestination(AppDestination dest) {
+  void setDestination(AppDestination dest, {bool recordHistory = true}) {
     if (_destination == dest) return;
+    if (recordHistory) {
+      if (_navigationHistory.isEmpty || _navigationHistory.last != _destination) {
+        _navigationHistory.add(_destination);
+        if (_navigationHistory.length > _maxNavigationHistory) {
+          _navigationHistory.removeAt(0);
+        }
+      }
+    } else {
+      _navigationHistory.clear();
+    }
     _destination = dest;
     notifyListeners();
+  }
+
+  /// Navigates back to the previous in-app destination if history is non-empty.
+  /// Returns `true` if navigation occurred, or `false` when already at the root screen.
+  bool goBack() {
+    if (_navigationHistory.isEmpty) return false;
+    _destination = _navigationHistory.removeLast();
+    notifyListeners();
+    return true;
   }
 
   Future<void> selectAccount(String id) async {
