@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/emoncms_account.dart';
 import '../services/app_state.dart';
+import '../utils/gravatar.dart';
+import '../widgets/account_avatar.dart';
 import 'qr_scanner_screen.dart';
 
 class AccountsScreen extends StatelessWidget {
@@ -71,18 +73,37 @@ class AccountsScreen extends StatelessWidget {
                   ),
                   child: ListTile(
                     contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                    leading: CircleAvatar(
-                      backgroundColor: isActive
-                          ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.2)
-                          : Theme.of(context).colorScheme.surfaceContainerHighest,
-                      child: Icon(
-                        isActive ? Icons.check_circle : Icons.dns_outlined,
-                        color: isActive ? Theme.of(context).colorScheme.primary : null,
-                      ),
+                    leading: AccountAvatar(
+                      account: account,
+                      size: 42,
+                      isActive: isActive,
                     ),
-                    title: Text(
-                      account.name,
-                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    title: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            account.name,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (isActive)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              'Active',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: Theme.of(context).colorScheme.primary,
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                     subtitle: Text(
                       '${account.baseUrl}\n'
@@ -180,6 +201,7 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
   late final TextEditingController _passwordCtrl;
   late final TextEditingController _apiKeyCtrl;
   late final TextEditingController _writeApiKeyCtrl;
+  late final TextEditingController _gravatarEmailCtrl;
   late final TextEditingController _unitCostCtrl;
 
   late bool _useSsl;
@@ -205,6 +227,7 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
     _passwordCtrl = TextEditingController();
     _apiKeyCtrl = TextEditingController(text: e?.apiKey ?? '');
     _writeApiKeyCtrl = TextEditingController(text: e?.writeApiKey ?? '');
+    _gravatarEmailCtrl = TextEditingController();
     _unitCostCtrl = TextEditingController(text: (e?.unitCost ?? 0.25).toString());
     _useSsl = e?.useSsl ?? true;
     _currency = e != null && _currencies.contains(e.currencySymbol) ? e.currencySymbol : '£';
@@ -218,6 +241,7 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
     _passwordCtrl.dispose();
     _apiKeyCtrl.dispose();
     _writeApiKeyCtrl.dispose();
+    _gravatarEmailCtrl.dispose();
     _unitCostCtrl.dispose();
     super.dispose();
   }
@@ -225,6 +249,7 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
   EmoncmsAccount _buildDraft({
     String? overrideApiKey,
     String? overrideWriteApiKey,
+    String? overrideGravatarHash,
     String? fallbackName,
   }) {
     final enteredName = _nameCtrl.text.trim();
@@ -234,12 +259,15 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
             ? fallbackName
             : 'Emoncms ${widget.appState.accounts.length + 1}');
     final rawWriteKey = (overrideWriteApiKey ?? _writeApiKeyCtrl.text).trim();
+    final typedGravatar = GravatarHelper.hashFromAddress(_gravatarEmailCtrl.text);
+    final resolvedGravatar = overrideGravatarHash ?? typedGravatar ?? widget.existing?.gravatarHash;
     return EmoncmsAccount(
       id: widget.existing?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
       name: resolvedName,
       host: _hostCtrl.text.trim(),
       apiKey: (overrideApiKey ?? _apiKeyCtrl.text).trim(),
       writeApiKey: rawWriteKey.isNotEmpty ? rawWriteKey : null,
+      gravatarHash: resolvedGravatar,
       useSsl: _useSsl,
       unitCost: double.tryParse(_unitCostCtrl.text.trim()) ?? 0.25,
       currencySymbol: _currency,
@@ -288,6 +316,7 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
       final account = _buildDraft(
         overrideApiKey: auth.readApiKey,
         overrideWriteApiKey: auth.writeApiKey,
+        overrideGravatarHash: auth.gravatarHash,
         fallbackName: _usernameCtrl.text.trim(),
       );
       await widget.appState.saveAccount(account);
@@ -509,6 +538,20 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
                   helperText: 'Optional: required to save, rename, or delete graphs',
                   prefixIcon: Icon(Icons.vpn_key_outlined),
                   border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 14),
+              TextFormField(
+                controller: _gravatarEmailCtrl,
+                keyboardType: TextInputType.emailAddress,
+                decoration: InputDecoration(
+                  labelText: 'Gravatar Email (optional)',
+                  hintText: widget.existing?.gravatarHash != null
+                      ? 'Gravatar linked (enter new email to replace)'
+                      : 'Email linked to your Emoncms Gravatar',
+                  helperText: 'Used only as a SHA-256 hash to display your account avatar',
+                  prefixIcon: const Icon(Icons.account_circle_outlined),
+                  border: const OutlineInputBorder(),
                 ),
               ),
               const Divider(height: 28),

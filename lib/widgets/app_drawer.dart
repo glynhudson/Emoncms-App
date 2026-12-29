@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../services/app_state.dart';
+import 'account_avatar.dart';
 
 /// Modern Material 3 left-hand hamburger navigation drawer with account switcher.
 class AppDrawer extends StatelessWidget {
@@ -33,18 +34,11 @@ class AppDrawer extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF3399FF).withValues(alpha: 0.18),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: const Icon(
-                      Icons.bolt_rounded,
-                      color: Color(0xFF3399FF),
-                      size: 24,
-                    ),
+                  AccountAvatar(
+                    account: active,
+                    size: 42,
+                    useBoltDefault: true,
+                    borderRadius: BorderRadius.circular(12),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -52,7 +46,9 @@ class AppDrawer extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Emoncms',
+                          active != null ? active.name : 'Emoncms',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.titleMedium?.copyWith(
                             fontWeight: FontWeight.bold,
                           ),
@@ -75,6 +71,7 @@ class AppDrawer extends StatelessWidget {
                 DropdownButtonFormField<String>(
                   initialValue: active?.id,
                   isDense: true,
+                  isExpanded: true,
                   decoration: InputDecoration(
                     labelText: 'Active Account',
                     contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -83,7 +80,20 @@ class AppDrawer extends StatelessWidget {
                   items: appState.accounts
                       .map((a) => DropdownMenuItem(
                             value: a.id,
-                            child: Text(a.name, overflow: TextOverflow.ellipsis),
+                            child: Row(
+                              children: [
+                                AccountAvatar(
+                                  account: a,
+                                  size: 22,
+                                  useBoltDefault: true,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(a.name, overflow: TextOverflow.ellipsis),
+                                ),
+                              ],
+                            ),
                           ))
                       .toList(),
                   onChanged: (id) {

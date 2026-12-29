@@ -93,6 +93,7 @@ class _WriteAccessSheetState extends State<_WriteAccessSheet> {
         account.copyWith(
           apiKey: auth.readApiKey.isNotEmpty ? auth.readApiKey : account.apiKey,
           writeApiKey: writeKey,
+          gravatarHash: auth.gravatarHash ?? account.gravatarHash,
         ),
       );
       if (!mounted) return;

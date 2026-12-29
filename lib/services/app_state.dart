@@ -50,6 +50,7 @@ class AppState extends ChangeNotifier {
   ThemeMode _themeMode = ThemeMode.dark;
   AppDestination _destination = AppDestination.myElectric;
   final List<AppDestination> _navigationHistory = [];
+  final Set<String> _gravatarCheckedAccounts = {};
   static const _maxNavigationHistory = 50;
   bool _initialized = false;
 
@@ -262,12 +263,28 @@ class AppState extends ChangeNotifier {
       _dashboards = optional[1] as List<EmoncmsDashboard>;
       _savedGraphs = optional[2] as List<EmoncmsSavedGraph>;
       _refreshAndroidHomeWidgets();
+      _maybeFetchGravatar(account);
     } catch (e) {
       _feedsError = e.toString();
     } finally {
       _loadingFeeds = false;
       notifyListeners();
     }
+  }
+
+  void _maybeFetchGravatar(EmoncmsAccount account) {
+    if (account.gravatarHash != null || _gravatarCheckedAccounts.contains(account.id)) {
+      return;
+    }
+    _gravatarCheckedAccounts.add(account.id);
+    api.fetchGravatarHash(account).then((hash) async {
+      if (hash == null || hash.isEmpty) return;
+      final idx = _accounts.indexWhere((a) => a.id == account.id);
+      if (idx < 0 || _accounts[idx].gravatarHash == hash) return;
+      _accounts[idx] = _accounts[idx].copyWith(gravatarHash: hash);
+      await _persistAccounts();
+      notifyListeners();
+    }).catchError((_) {});
   }
 
   void _refreshAndroidHomeWidgets() {
