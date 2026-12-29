@@ -45,6 +45,7 @@ class AppState extends ChangeNotifier {
   String? _feedsError;
   bool _keepScreenOn = false;
   bool _isFullScreen = false;
+  DateTime? _fullScreenEnteredAt;
   int _refreshSeconds = 10;
   ThemeMode _themeMode = ThemeMode.dark;
   AppDestination _destination = AppDestination.myElectric;
@@ -96,6 +97,7 @@ class AppState extends ChangeNotifier {
     if (_keepScreenOn) {
       await _applyWakelock();
     }
+
     _initialized = true;
     notifyListeners();
 
@@ -281,6 +283,7 @@ class AppState extends ChangeNotifier {
   Future<void> setFullScreen(bool enabled) async {
     if (_isFullScreen == enabled) return;
     _isFullScreen = enabled;
+    _fullScreenEnteredAt = enabled ? DateTime.now() : null;
     notifyListeners();
     await _applySystemUiMode();
     await _applyWakelock();
@@ -304,8 +307,21 @@ class AppState extends ChangeNotifier {
 
   Future<void> _applySystemUiMode() async {
     try {
+      if (_isFullScreen) {
+        SystemChrome.setSystemUIChangeCallback((systemOverlaysAreVisible) async {
+          if (!_isFullScreen || !systemOverlaysAreVisible) return;
+          final enteredAt = _fullScreenEnteredAt;
+          if (enteredAt != null &&
+              DateTime.now().difference(enteredAt) < const Duration(milliseconds: 800)) {
+            return;
+          }
+          await setFullScreen(false);
+        }).catchError((_) {});
+      } else {
+        SystemChrome.setSystemUIChangeCallback(null).catchError((_) {});
+      }
       await SystemChrome.setEnabledSystemUIMode(
-        _isFullScreen ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+        _isFullScreen ? SystemUiMode.immersive : SystemUiMode.edgeToEdge,
       );
     } catch (_) {
       // Ignored on platforms/tests where system UI chrome is unavailable.

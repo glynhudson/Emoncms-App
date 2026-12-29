@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../services/app_state.dart';
+import '../widgets/full_screen_overlay.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key, required this.appState});
@@ -18,9 +19,14 @@ class SettingsScreen extends StatelessWidget {
               SwitchListTile(
                 secondary: const Icon(Icons.fullscreen_outlined),
                 title: const Text('Full Screen View'),
-                subtitle: const Text('Hide bars and automatically keep screen on'),
+                subtitle: const Text('Hide bars, keep screen on, swipe down from top to exit'),
                 value: appState.isFullScreen,
-                onChanged: appState.setFullScreen,
+                onChanged: (enabled) {
+                  if (enabled) {
+                    showFullScreenEnabledMessage(context);
+                  }
+                  appState.setFullScreen(enabled);
+                },
               ),
               const Divider(height: 1),
               SwitchListTile(
@@ -83,7 +89,7 @@ class SettingsScreen extends StatelessWidget {
           child: ListTile(
             leading: Icon(Icons.info_outline),
             title: Text('Emoncms App'),
-            subtitle: Text('Version 3.3.1 (204) • OpenEnergyMonitor\nCross-platform Flutter (Android & iOS)'),
+            subtitle: Text('Version 3.3.2 (205) • OpenEnergyMonitor\nCross-platform Flutter (Android & iOS)'),
             isThreeLine: true,
           ),
         ),
