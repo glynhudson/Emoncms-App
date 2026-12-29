@@ -4,9 +4,12 @@ import 'package:emoncms_app/main.dart';
 import 'package:emoncms_app/models/emoncms_account.dart';
 import 'package:emoncms_app/models/emoncms_extras.dart';
 import 'package:emoncms_app/models/emoncms_feed.dart';
+import 'package:emoncms_app/screens/accounts_screen.dart';
 import 'package:emoncms_app/services/app_state.dart';
 import 'package:emoncms_app/services/emoncms_api.dart';
 import 'package:emoncms_app/utils/gravatar.dart';
+import 'package:emoncms_app/widgets/account_avatar.dart';
+import 'package:emoncms_app/widgets/app_drawer.dart';
 import 'package:emoncms_app/widgets/emoncms_web_view.dart';
 import 'package:emoncms_app/widgets/full_screen_overlay.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -480,6 +483,99 @@ void main() {
       final roundTrip = EmoncmsAccount.decodeList(EmoncmsAccount.encodeList([account])).first;
       expect(roundTrip.gravatarHash, auth.gravatarHash);
       expect(roundTrip.gravatarUrl?.queryParameters['d'], '404');
+    });
+
+    testWidgets('shows Gravatar Email field when adding subsequent accounts on both tabs', (
+      tester,
+    ) async {
+      const existing = EmoncmsAccount(
+        id: 'acc_1',
+        name: 'First Account',
+        host: 'emoncms.org',
+        apiKey: 'read_key_1',
+      );
+      SharedPreferences.setMockInitialValues({
+        'emoncms_v3_accounts': EmoncmsAccount.encodeList([existing]),
+        'emoncms_v3_active_id': 'acc_1',
+        'emoncms_v3_refresh_seconds': 0,
+      });
+
+      final state = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+      );
+      await state.init();
+
+      await tester.pumpWidget(
+        MaterialApp(home: AccountEditorScreen(appState: state)),
+      );
+      await tester.pumpAndSettle();
+
+      // Default tab when adding a subsequent account is Username & Password
+      expect(find.text('Gravatar Email (optional)'), findsOneWidget);
+
+      // Switch to API Key / QR tab — field must also be present
+      await tester.tap(find.text('API Key / QR'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Gravatar Email (optional)'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Gravatar Email (optional)'), findsOneWidget);
+    });
+
+    testWidgets('AppDrawer shows Emoncms logo at top and account avatar only in Active Account selector', (
+      tester,
+    ) async {
+      const accounts = [
+        EmoncmsAccount(
+          id: 'acc_1',
+          name: 'Home Energy',
+          host: 'emoncms.org',
+          apiKey: 'read_1',
+        ),
+        EmoncmsAccount(
+          id: 'acc_2',
+          name: 'Local emonPi',
+          host: '192.168.1.50/emoncms',
+          apiKey: 'read_2',
+          useSsl: false,
+        ),
+      ];
+      SharedPreferences.setMockInitialValues({
+        'emoncms_v3_accounts': EmoncmsAccount.encodeList(accounts),
+        'emoncms_v3_active_id': 'acc_1',
+        'emoncms_v3_refresh_seconds': 0,
+      });
+
+      final state = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+      );
+      await state.init();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AppDrawer(
+              appState: state,
+              onSelectDestination: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Top header always shows Emoncms brand + logo, not a duplicate AccountAvatar
+      expect(find.text('Emoncms'), findsOneWidget);
+      expect(find.text('Active Account'), findsOneWidget);
+      // AccountAvatar is rendered ONLY inside the Active Account dropdown (one per account),
+      // never duplicated in the top header.
+      final dropdownAvatars = find.descendant(
+        of: find.byType(DropdownButtonFormField<String>),
+        matching: find.byType(AccountAvatar),
+      );
+      expect(dropdownAvatars, findsOneWidget);
+      expect(find.byType(AccountAvatar), findsOneWidget);
     });
   });
 }

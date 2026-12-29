@@ -260,7 +260,7 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
             : 'Emoncms ${widget.appState.accounts.length + 1}');
     final rawWriteKey = (overrideWriteApiKey ?? _writeApiKeyCtrl.text).trim();
     final typedGravatar = GravatarHelper.hashFromAddress(_gravatarEmailCtrl.text);
-    final resolvedGravatar = overrideGravatarHash ?? typedGravatar ?? widget.existing?.gravatarHash;
+    final resolvedGravatar = typedGravatar ?? overrideGravatarHash ?? widget.existing?.gravatarHash;
     return EmoncmsAccount(
       id: widget.existing?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
       name: resolvedName,
@@ -476,6 +476,20 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
                   hintText: 'e.g. Home emonPi or Emoncms.org',
                   prefixIcon: Icon(Icons.label_outline),
                   border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 14),
+              TextFormField(
+                controller: _gravatarEmailCtrl,
+                keyboardType: TextInputType.emailAddress,
+                decoration: InputDecoration(
+                  labelText: 'Gravatar Email (optional)',
+                  hintText: widget.existing?.gravatarHash != null
+                      ? 'Gravatar linked (enter new email to replace)'
+                      : 'Leave blank to auto-detect from Emoncms',
+                  helperText: 'Used only as a SHA-256 hash to display your account avatar',
+                  prefixIcon: const Icon(Icons.account_circle_outlined),
+                  border: const OutlineInputBorder(),
                 ),
               ),
               const SizedBox(height: 20),
