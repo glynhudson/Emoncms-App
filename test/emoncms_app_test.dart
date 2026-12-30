@@ -5,6 +5,8 @@ import 'package:emoncms_app/models/emoncms_account.dart';
 import 'package:emoncms_app/models/emoncms_extras.dart';
 import 'package:emoncms_app/models/emoncms_feed.dart';
 import 'package:emoncms_app/screens/accounts_screen.dart';
+import 'package:emoncms_app/screens/feed_graph_screen.dart';
+import 'package:emoncms_app/screens/settings_screen.dart';
 import 'package:emoncms_app/services/app_state.dart';
 import 'package:emoncms_app/services/emoncms_api.dart';
 import 'package:emoncms_app/utils/gravatar.dart';
@@ -12,6 +14,7 @@ import 'package:emoncms_app/widgets/account_avatar.dart';
 import 'package:emoncms_app/widgets/app_drawer.dart';
 import 'package:emoncms_app/widgets/emoncms_web_view.dart';
 import 'package:emoncms_app/widgets/full_screen_overlay.dart';
+import 'package:emoncms_app/widgets/time_series_chart.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -576,6 +579,142 @@ void main() {
       );
       expect(dropdownAvatars, findsOneWidget);
       expect(find.byType(AccountAvatar), findsOneWidget);
+    });
+  });
+
+  group('Graph Feed Tag Option', () {
+    test('formats feed labels and tooltip lines with or without feed tag', () {
+      const series = ChartSeries(
+        label: 'power1',
+        tag: 'emonpi',
+        unit: 'W',
+        color: Colors.blue,
+        points: [],
+      );
+
+      expect(series.displayLabel(showTag: false), 'power1');
+      expect(series.displayLabel(showTag: true), 'emonpi: power1');
+      expect(
+        TimeSeriesChart.formatTooltipLine(series, 420, showFeedTag: false),
+        'power1: 420 W',
+      );
+      expect(
+        TimeSeriesChart.formatTooltipLine(series, 420, showFeedTag: true),
+        'emonpi: power1: 420 W',
+      );
+
+      // Untagged feed stays unchanged and already-prefixed labels are not duplicated
+      expect(
+        ChartSeries.formatLabel(name: 'power1', tag: '', showTag: true),
+        'power1',
+      );
+      expect(
+        ChartSeries.formatLabel(name: 'emonpi: power1', tag: 'emonpi', showTag: true),
+        'emonpi: power1',
+      );
+    });
+
+    test('persists showFeedTagOnGraphs preference in AppState', () async {
+      SharedPreferences.setMockInitialValues({'emoncms_v3_refresh_seconds': 0});
+      final state1 = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+      );
+      await state1.init();
+      expect(state1.showFeedTagOnGraphs, isFalse);
+
+      await state1.setShowFeedTagOnGraphs(true);
+      expect(state1.showFeedTagOnGraphs, isTrue);
+
+      final state2 = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+      );
+      await state2.init();
+      expect(state2.showFeedTagOnGraphs, isTrue);
+    });
+
+    testWidgets('FeedGraphScreen toggles feed tag display in legend and cards and syncs with Settings', (
+      tester,
+    ) async {
+      const account = EmoncmsAccount(
+        id: 'acc_1',
+        name: 'Home',
+        host: 'emoncms.org',
+        apiKey: 'read_key_123',
+      );
+      SharedPreferences.setMockInitialValues({
+        'emoncms_v3_accounts': EmoncmsAccount.encodeList([account]),
+        'emoncms_v3_active_id': 'acc_1',
+        'emoncms_v3_refresh_seconds': 0,
+      });
+
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final sampleData = jsonEncode([
+        [nowMs - 3600000, 310.0],
+        [nowMs, 420.0],
+      ]);
+
+      final state = AppState(
+        api: EmoncmsApi(
+          client: MockClient((req) async {
+            if (req.url.path.endsWith('/feed/data.json')) {
+              return http.Response(sampleData, 200);
+            }
+            return http.Response('[]', 200);
+          }),
+        ),
+      );
+      await state.init();
+
+      const feeds = [
+        EmoncmsFeed(id: 1, name: 'power1', tag: 'emonpi', unit: 'W', value: 420, engine: 5),
+        EmoncmsFeed(id: 2, name: 'power1', tag: 'emontx4', unit: 'W', value: 310, engine: 5),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: FeedGraphScreen(
+            appState: state,
+            initialFeeds: feeds,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Initially tags are hidden
+      expect(find.text('emonpi: power1'), findsNothing);
+      expect(find.text('emontx4: power1'), findsNothing);
+
+      // Tap the Show feed tags chip directly on the graph screen
+      await tester.tap(find.text('Show feed tags'));
+      await tester.pumpAndSettle();
+
+      expect(state.showFeedTagOnGraphs, isTrue);
+      // Both feed tags appear inside the TimeSeriesChart legend
+      expect(
+        find.descendant(of: find.byType(TimeSeriesChart), matching: find.text('emonpi: power1')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: find.byType(TimeSeriesChart), matching: find.text('emontx4: power1')),
+        findsOneWidget,
+      );
+      // Scroll down to also verify both summary cards below the chart
+      await tester.drag(find.byType(ListView), const Offset(0, -300));
+      await tester.pumpAndSettle();
+      expect(find.text('emonpi: power1'), findsAtLeastNWidgets(1));
+      expect(find.text('emontx4: power1'), findsAtLeastNWidgets(1));
+
+      // Verify SettingsScreen exposes the same persisted toggle
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: SettingsScreen(appState: state)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Show Feed Tag on Graphs'), findsOneWidget);
+      await tester.tap(find.text('Show Feed Tag on Graphs'));
+      await tester.pumpAndSettle();
+      expect(state.showFeedTagOnGraphs, isFalse);
     });
   });
 }

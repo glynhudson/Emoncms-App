@@ -17,7 +17,7 @@ const _seriesPalette = [
   Color(0xFF2DD4BF),
 ];
 
-enum _GraphMenuAction { rename, saveAsNew, delete }
+enum _GraphMenuAction { toggleFeedTag, rename, saveAsNew, delete }
 
 class FeedGraphScreen extends StatefulWidget {
   const FeedGraphScreen({
@@ -525,28 +525,37 @@ class _FeedGraphScreenState extends State<FeedGraphScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final series = <ChartSeries>[];
-    for (var i = 0; i < _selectedFeeds.length; i++) {
-      final f = _selectedFeeds[i];
-      final cfg = _savedFeedConfigs[f.id];
-      series.add(ChartSeries(
-        label: cfg != null && cfg.name.isNotEmpty ? cfg.name : f.name,
-        unit: f.unit,
-        color: _colorForFeed(i, f),
-        points: _data[f.id] ?? const [],
-        filled: cfg?.fill ?? (_selectedFeeds.length == 1),
-      ));
-    }
-
-    final title = _graphTitle ??
-        (_selectedFeeds.length == 1
-            ? _selectedFeeds.first.name
-            : '${_selectedFeeds.length} Feeds Graph');
-
     return ListenableBuilder(
       listenable: widget.appState,
       builder: (context, _) {
         final isFull = widget.appState.isFullScreen;
+        final showFeedTag = widget.appState.showFeedTagOnGraphs;
+
+        final series = <ChartSeries>[];
+        for (var i = 0; i < _selectedFeeds.length; i++) {
+          final f = _selectedFeeds[i];
+          final cfg = _savedFeedConfigs[f.id];
+          final baseName = cfg != null && cfg.name.isNotEmpty ? cfg.name : f.name;
+          final tag = f.tag.trim().isNotEmpty ? f.tag.trim() : (cfg?.tag.trim() ?? '');
+          series.add(ChartSeries(
+            label: baseName,
+            tag: tag,
+            unit: f.unit,
+            color: _colorForFeed(i, f),
+            points: _data[f.id] ?? const [],
+            filled: cfg?.fill ?? (_selectedFeeds.length == 1),
+          ));
+        }
+
+        final title = _graphTitle ??
+            (_selectedFeeds.length == 1
+                ? ChartSeries.formatLabel(
+                    name: _selectedFeeds.first.name,
+                    tag: _selectedFeeds.first.tag,
+                    showTag: showFeedTag,
+                  )
+                : '${_selectedFeeds.length} Feeds Graph');
+
         return Scaffold(
           appBar: isFull
               ? null
@@ -575,19 +584,27 @@ class _FeedGraphScreenState extends State<FeedGraphScreen> {
                       tooltip: 'Refresh',
                       onPressed: _loadData,
                     ),
-                    if (_savedGraph != null)
-                      PopupMenuButton<_GraphMenuAction>(
-                        onSelected: (action) {
-                          switch (action) {
-                            case _GraphMenuAction.rename:
-                              _renameSavedGraph();
-                            case _GraphMenuAction.saveAsNew:
-                              _saveGraph(forceSaveAsNew: true);
-                            case _GraphMenuAction.delete:
-                              _deleteSavedGraph();
-                          }
-                        },
-                        itemBuilder: (_) => const [
+                    PopupMenuButton<_GraphMenuAction>(
+                      onSelected: (action) {
+                        switch (action) {
+                          case _GraphMenuAction.toggleFeedTag:
+                            widget.appState.setShowFeedTagOnGraphs(!showFeedTag);
+                          case _GraphMenuAction.rename:
+                            _renameSavedGraph();
+                          case _GraphMenuAction.saveAsNew:
+                            _saveGraph(forceSaveAsNew: true);
+                          case _GraphMenuAction.delete:
+                            _deleteSavedGraph();
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        CheckedPopupMenuItem(
+                          value: _GraphMenuAction.toggleFeedTag,
+                          checked: showFeedTag,
+                          child: const Text('Show feed tags'),
+                        ),
+                        if (_savedGraph != null) ...const [
+                          PopupMenuDivider(),
                           PopupMenuItem(
                             value: _GraphMenuAction.rename,
                             child: ListTile(
@@ -616,7 +633,8 @@ class _FeedGraphScreenState extends State<FeedGraphScreen> {
                             ),
                           ),
                         ],
-                      ),
+                      ],
+                    ),
                   ],
                 ),
           body: FullScreenExitOverlay(
@@ -634,6 +652,22 @@ class _FeedGraphScreenState extends State<FeedGraphScreen> {
                       _loadData();
                     },
                   ),
+                  if (!isFull) ...[
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: FilterChip(
+                        selected: showFeedTag,
+                        visualDensity: VisualDensity.compact,
+                        avatar: Icon(
+                          showFeedTag ? Icons.label : Icons.label_outline,
+                          size: 16,
+                        ),
+                        label: const Text('Show feed tags', style: TextStyle(fontSize: 12)),
+                        onSelected: widget.appState.setShowFeedTagOnGraphs,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   if (_loading)
                     const SizedBox(
@@ -654,6 +688,8 @@ class _FeedGraphScreenState extends State<FeedGraphScreen> {
                         child: TimeSeriesChart(
                           series: series,
                           height: isFull ? 360 : 300,
+                          showFeedTag: showFeedTag,
+                          alwaysShowLegend: showFeedTag,
                         ),
                       ),
                     ),
@@ -663,6 +699,13 @@ class _FeedGraphScreenState extends State<FeedGraphScreen> {
                     final cfg = _savedFeedConfigs[f.id];
                     final pts = _data[f.id] ?? const [];
                     final color = _colorForFeed(i, f);
+                    final baseName = cfg != null && cfg.name.isNotEmpty ? cfg.name : f.name;
+                    final tag = f.tag.trim().isNotEmpty ? f.tag.trim() : (cfg?.tag.trim() ?? '');
+                    final displayName = ChartSeries.formatLabel(
+                      name: baseName,
+                      tag: tag,
+                      showTag: showFeedTag,
+                    );
                     double? minV, maxV, avgV;
                     if (pts.isNotEmpty) {
                       minV = pts.map((p) => p.value).reduce((a, b) => a < b ? a : b);
@@ -686,7 +729,7 @@ class _FeedGraphScreenState extends State<FeedGraphScreen> {
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: Text(
-                                    cfg != null && cfg.name.isNotEmpty ? cfg.name : f.name,
+                                    displayName,
                                     style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                                   ),
                                 ),

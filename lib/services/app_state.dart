@@ -30,6 +30,7 @@ class AppState extends ChangeNotifier {
   static const _prefsKeepScreenOnKey = 'emoncms_v3_keep_screen_on';
   static const _prefsRefreshSecondsKey = 'emoncms_v3_refresh_seconds';
   static const _prefsThemeModeKey = 'emoncms_v3_theme_mode';
+  static const _prefsShowFeedTagOnGraphsKey = 'emoncms_v3_show_feed_tag_on_graphs';
   static const _prefsLegacyMigratedKey = 'emoncms_v3_legacy_migrated';
   static const _migrationChannel = MethodChannel('org.emoncms.myapps/legacy_migration');
 
@@ -48,6 +49,7 @@ class AppState extends ChangeNotifier {
   DateTime? _fullScreenEnteredAt;
   int _refreshSeconds = 10;
   ThemeMode _themeMode = ThemeMode.dark;
+  bool _showFeedTagOnGraphs = false;
   AppDestination _destination = AppDestination.myElectric;
   final List<AppDestination> _navigationHistory = [];
   final Set<String> _gravatarCheckedAccounts = {};
@@ -74,6 +76,7 @@ class AppState extends ChangeNotifier {
   bool get effectiveKeepScreenOn => _keepScreenOn || _isFullScreen;
   int get refreshSeconds => _refreshSeconds;
   ThemeMode get themeMode => _themeMode;
+  bool get showFeedTagOnGraphs => _showFeedTagOnGraphs;
   AppDestination get destination => _destination;
   bool get canGoBack => _navigationHistory.isNotEmpty;
   bool get initialized => _initialized;
@@ -86,6 +89,7 @@ class AppState extends ChangeNotifier {
     _refreshSeconds = prefs.getInt(_prefsRefreshSecondsKey) ?? 10;
     final themeIndex = prefs.getInt(_prefsThemeModeKey) ?? ThemeMode.dark.index;
     _themeMode = ThemeMode.values[themeIndex.clamp(0, ThemeMode.values.length - 1)];
+    _showFeedTagOnGraphs = prefs.getBool(_prefsShowFeedTagOnGraphsKey) ?? false;
 
     if (_accounts.isEmpty && !(prefs.getBool(_prefsLegacyMigratedKey) ?? false)) {
       await _migrateLegacyAndroidAccounts(prefs);
@@ -325,6 +329,14 @@ class AppState extends ChangeNotifier {
     _themeMode = mode;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_prefsThemeModeKey, mode.index);
+    notifyListeners();
+  }
+
+  Future<void> setShowFeedTagOnGraphs(bool value) async {
+    if (_showFeedTagOnGraphs == value) return;
+    _showFeedTagOnGraphs = value;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefsShowFeedTagOnGraphsKey, value);
     notifyListeners();
   }
 

@@ -41,6 +41,14 @@ class SettingsScreen extends StatelessWidget {
                 onChanged: appState.setKeepScreenOn,
               ),
               const Divider(height: 1),
+              SwitchListTile(
+                secondary: const Icon(Icons.label_outlined),
+                title: const Text('Show Feed Tag on Graphs'),
+                subtitle: const Text('Display feed tag next to feed name in graph legend & tooltip'),
+                value: appState.showFeedTagOnGraphs,
+                onChanged: appState.setShowFeedTagOnGraphs,
+              ),
+              const Divider(height: 1),
               ListTile(
                 leading: const Icon(Icons.refresh_outlined),
                 title: const Text('Auto-Refresh Interval'),
@@ -89,7 +97,7 @@ class SettingsScreen extends StatelessWidget {
           child: ListTile(
             leading: Icon(Icons.info_outline),
             title: Text('Emoncms App'),
-            subtitle: Text('Version 3.4.2 (208) • OpenEnergyMonitor\nCross-platform Flutter (Android & iOS)'),
+            subtitle: Text('Version 3.4.3 (209) • OpenEnergyMonitor\nCross-platform Flutter (Android & iOS)'),
             isThreeLine: true,
           ),
         ),
