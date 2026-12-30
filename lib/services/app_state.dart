@@ -31,8 +31,19 @@ class AppState extends ChangeNotifier {
   static const _prefsRefreshSecondsKey = 'emoncms_v3_refresh_seconds';
   static const _prefsThemeModeKey = 'emoncms_v3_theme_mode';
   static const _prefsShowFeedTagOnGraphsKey = 'emoncms_v3_show_feed_tag_on_graphs';
+  static const _prefsMenuOrderKey = 'emoncms_v3_apps_dashboards_order';
   static const _prefsLegacyMigratedKey = 'emoncms_v3_legacy_migrated';
   static const _migrationChannel = MethodChannel('org.emoncms.myapps/legacy_migration');
+
+  /// Default display order for the Apps & Dashboards section of the burger menu.
+  /// The first item in the active order is also shown first when the app opens.
+  static const List<AppDestination> defaultAppsDashboardsOrder = [
+    AppDestination.myElectric,
+    AppDestination.myElectricFlow,
+    AppDestination.myHeatpump,
+    AppDestination.apps,
+    AppDestination.dashboards,
+  ];
 
   final EmoncmsApi api;
 
@@ -50,7 +61,9 @@ class AppState extends ChangeNotifier {
   int _refreshSeconds = 10;
   ThemeMode _themeMode = ThemeMode.dark;
   bool _showFeedTagOnGraphs = false;
-  AppDestination _destination = AppDestination.myElectric;
+  List<AppDestination> _appsDashboardsOrder =
+      List<AppDestination>.from(defaultAppsDashboardsOrder);
+  AppDestination _destination = defaultAppsDashboardsOrder.first;
   final List<AppDestination> _navigationHistory = [];
   final Set<String> _gravatarCheckedAccounts = {};
   static const _maxNavigationHistory = 50;
@@ -77,9 +90,29 @@ class AppState extends ChangeNotifier {
   int get refreshSeconds => _refreshSeconds;
   ThemeMode get themeMode => _themeMode;
   bool get showFeedTagOnGraphs => _showFeedTagOnGraphs;
+  List<AppDestination> get appsDashboardsOrder => List.unmodifiable(_appsDashboardsOrder);
+  AppDestination get initialDestination => _appsDashboardsOrder.first;
   AppDestination get destination => _destination;
   bool get canGoBack => _navigationHistory.isNotEmpty;
   bool get initialized => _initialized;
+
+  static List<AppDestination> normalizeAppsDashboardsOrder(Iterable<String>? savedNames) {
+    final result = <AppDestination>[];
+    if (savedNames != null) {
+      for (final raw in savedNames) {
+        final match = defaultAppsDashboardsOrder.where((d) => d.name == raw);
+        if (match.isNotEmpty && !result.contains(match.first)) {
+          result.add(match.first);
+        }
+      }
+    }
+    for (final d in defaultAppsDashboardsOrder) {
+      if (!result.contains(d)) {
+        result.add(d);
+      }
+    }
+    return result;
+  }
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
@@ -90,6 +123,7 @@ class AppState extends ChangeNotifier {
     final themeIndex = prefs.getInt(_prefsThemeModeKey) ?? ThemeMode.dark.index;
     _themeMode = ThemeMode.values[themeIndex.clamp(0, ThemeMode.values.length - 1)];
     _showFeedTagOnGraphs = prefs.getBool(_prefsShowFeedTagOnGraphsKey) ?? false;
+    _appsDashboardsOrder = normalizeAppsDashboardsOrder(prefs.getStringList(_prefsMenuOrderKey));
 
     if (_accounts.isEmpty && !(prefs.getBool(_prefsLegacyMigratedKey) ?? false)) {
       await _migrateLegacyAndroidAccounts(prefs);
@@ -97,6 +131,8 @@ class AppState extends ChangeNotifier {
 
     if (_accounts.isEmpty) {
       _destination = AppDestination.accounts;
+    } else {
+      _destination = initialDestination;
     }
 
     if (_keepScreenOn) {
@@ -338,6 +374,28 @@ class AppState extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_prefsShowFeedTagOnGraphsKey, value);
     notifyListeners();
+  }
+
+  Future<void> setAppsDashboardsOrder(List<AppDestination> order) async {
+    final normalized = normalizeAppsDashboardsOrder(order.map((d) => d.name));
+    _appsDashboardsOrder = normalized;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_prefsMenuOrderKey, normalized.map((d) => d.name).toList());
+    notifyListeners();
+  }
+
+  Future<void> reorderAppsDashboards(int oldIndex, int newIndex) async {
+    if (oldIndex < 0 || oldIndex >= _appsDashboardsOrder.length) return;
+    final target = newIndex.clamp(0, _appsDashboardsOrder.length - 1);
+    if (oldIndex == target) return;
+    final updated = List<AppDestination>.from(_appsDashboardsOrder);
+    final moved = updated.removeAt(oldIndex);
+    updated.insert(target, moved);
+    await setAppsDashboardsOrder(updated);
+  }
+
+  Future<void> resetAppsDashboardsOrder() async {
+    await setAppsDashboardsOrder(defaultAppsDashboardsOrder);
   }
 
   Future<void> _applySystemUiMode() async {
