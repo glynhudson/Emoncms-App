@@ -11,17 +11,39 @@ class ChartSeries {
     required this.label,
     required this.color,
     required this.points,
+    this.tag = '',
     this.unit = '',
     this.filled = false,
     this.strokeWidth = 2.0,
   });
 
   final String label;
+  final String tag;
   final Color color;
   final List<FeedPoint> points;
   final String unit;
   final bool filled;
   final double strokeWidth;
+
+  /// Formats a feed display label, prefixing the feed tag (e.g. `emonpi: power1`)
+  /// when [showTag] is enabled and [tag] is non-empty.
+  static String formatLabel({
+    required String name,
+    String? tag,
+    required bool showTag,
+  }) {
+    final cleanName = name.trim();
+    final cleanTag = tag?.trim() ?? '';
+    if (!showTag || cleanTag.isEmpty) return cleanName;
+    if (cleanName.isEmpty) return cleanTag;
+    if (cleanName.toLowerCase().startsWith('${cleanTag.toLowerCase()}:')) {
+      return cleanName;
+    }
+    return '$cleanTag: $cleanName';
+  }
+
+  String displayLabel({required bool showTag}) =>
+      formatLabel(name: label, tag: tag, showTag: showTag);
 }
 
 class TimeSeriesChart extends StatefulWidget {
@@ -31,12 +53,34 @@ class TimeSeriesChart extends StatefulWidget {
     this.height = 240,
     this.emptyMessage = 'No data in selected time range',
     this.showLegend = true,
+    this.alwaysShowLegend = false,
+    this.showFeedTag = false,
   });
 
   final List<ChartSeries> series;
   final double height;
   final String emptyMessage;
   final bool showLegend;
+  final bool alwaysShowLegend;
+  final bool showFeedTag;
+
+  static String formatTooltipLine(
+    ChartSeries series,
+    double value, {
+    required bool showFeedTag,
+  }) {
+    final seriesLabel = series.displayLabel(showTag: showFeedTag);
+    final valStr = '${_compactNum(value)}${series.unit.isNotEmpty ? ' ${series.unit}' : ''}';
+    return '$seriesLabel: $valStr';
+  }
+
+  static String _compactNum(double v) {
+    final abs = v.abs();
+    if (abs >= 10000) return '${(v / 1000).toStringAsFixed(1)}k';
+    if (abs >= 100) return v.toStringAsFixed(0);
+    if (abs >= 10) return v.toStringAsFixed(1);
+    return v.toStringAsFixed(2);
+  }
 
   @override
   State<TimeSeriesChart> createState() => _TimeSeriesChartState();
@@ -88,11 +132,14 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
         ? DateFormat('d MMM')
         : DateFormat('HH:mm');
     final tooltipFmt = DateFormat('d MMM HH:mm');
+    final showLegendChips = widget.showLegend &&
+        widget.series.isNotEmpty &&
+        (widget.series.length > 1 || widget.alwaysShowLegend);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (widget.showLegend && widget.series.length > 1) ...[
+        if (showLegendChips) ...[
           Wrap(
             spacing: 8,
             runSpacing: 4,
@@ -107,7 +154,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                   radius: 5,
                 ),
                 label: Text(
-                  s.label,
+                  s.displayLabel(showTag: widget.showFeedTag),
                   style: TextStyle(
                     fontSize: 12,
                     decoration: hidden ? TextDecoration.lineThrough : null,
@@ -166,7 +213,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                               return const SizedBox.shrink();
                             }
                             return Text(
-                              _compactNum(value),
+                              TimeSeriesChart._compactNum(value),
                               style: theme.textTheme.labelSmall?.copyWith(
                                 color: theme.colorScheme.onSurfaceVariant,
                               ),
@@ -206,10 +253,15 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                           return touchedSpots.map((spot) {
                             final s = ordered[spot.barIndex.clamp(0, ordered.length - 1)];
                             final dt = DateTime.fromMillisecondsSinceEpoch(spot.x.toInt());
-                            final header = spot.barIndex == 0 ? '${tooltipFmt.format(dt)}\n' : '';
-                            final valStr = '${_compactNum(spot.y)}${s.unit.isNotEmpty ? ' ${s.unit}' : ''}';
+                            final header =
+                                spot == touchedSpots.first ? '${tooltipFmt.format(dt)}\n' : '';
+                            final line = TimeSeriesChart.formatTooltipLine(
+                              s,
+                              spot.y,
+                              showFeedTag: widget.showFeedTag,
+                            );
                             return LineTooltipItem(
-                              '$header${s.label}: $valStr',
+                              '$header$line',
                               TextStyle(
                                 color: s.color,
                                 fontWeight: FontWeight.w600,
@@ -240,13 +292,5 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
         ),
       ],
     );
-  }
-
-  static String _compactNum(double v) {
-    final abs = v.abs();
-    if (abs >= 10000) return '${(v / 1000).toStringAsFixed(1)}k';
-    if (abs >= 100) return v.toStringAsFixed(0);
-    if (abs >= 10) return v.toStringAsFixed(1);
-    return v.toStringAsFixed(2);
   }
 }
