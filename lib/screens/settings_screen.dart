@@ -60,6 +60,14 @@ class SettingsScreen extends StatelessWidget {
                 onChanged: appState.setShowFeedTagOnGraphs,
               ),
               const Divider(height: 1),
+              SwitchListTile(
+                secondary: const Icon(Icons.account_circle_outlined),
+                title: const Text('Show Gravatar Avatars'),
+                subtitle: const Text('Load account avatars from gravatar.com using SHA-256 email hash'),
+                value: appState.gravatarEnabled,
+                onChanged: appState.setGravatarEnabled,
+              ),
+              const Divider(height: 1),
               ListTile(
                 leading: const Icon(Icons.refresh_outlined),
                 title: const Text('Auto-Refresh Interval'),
@@ -108,7 +116,7 @@ class SettingsScreen extends StatelessWidget {
           child: ListTile(
             leading: Icon(Icons.info_outline),
             title: Text('Emoncms App'),
-            subtitle: Text('Version 3.4.4 (210) • OpenEnergyMonitor\nCross-platform Flutter (Android & iOS)'),
+            subtitle: Text('Version 3.4.5 (211) • OpenEnergyMonitor\nCross-platform Flutter (Android & iOS)'),
             isThreeLine: true,
           ),
         ),

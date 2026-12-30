@@ -1,5 +1,7 @@
 package org.emoncms.myapps
 
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
@@ -36,8 +38,6 @@ data class SingleFeedWidgetConfig(
     val appWidgetId: Int,
     val accountId: String,
     val accountName: String,
-    val baseUrl: String,
-    val apiKey: String,
     val feedId: Int,
     val feedName: String,
     val feedUnit: String,
@@ -50,8 +50,6 @@ data class MultiFeedWidgetConfig(
     val appWidgetId: Int,
     val accountId: String,
     val accountName: String,
-    val baseUrl: String,
-    val apiKey: String,
     val title: String,
     val feeds: List<WidgetFeed>,
     val lastUpdatedMs: Long = 0L,
@@ -59,8 +57,9 @@ data class MultiFeedWidgetConfig(
 
 /**
  * Shared storage for Emoncms Android home screen widgets.
- * Reads configured Emoncms accounts directly from Flutter's SharedPreferences
- * so users never have to sign in twice.
+ * Reads account metadata from Flutter's SharedPreferences and decrypts API keys
+ * from Android Keystore-backed [EmoncmsSecureStore] without duplicating secrets
+ * into widget preferences.
  */
 object EmoncmsWidgetStore {
     private const val FLUTTER_PREFS = "FlutterSharedPreferences"
@@ -72,17 +71,21 @@ object EmoncmsWidgetStore {
         val raw = prefs.getString(FLUTTER_ACCOUNTS_KEY, null) ?: return emptyList()
         if (raw.isBlank()) return emptyList()
 
+        val secureCredentials = EmoncmsSecureStore.readAllCredentials(context)
+
         return try {
             val arr = JSONArray(raw)
             val list = mutableListOf<WidgetAccount>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "$i")
                 val host = obj.optString("host", "").trim()
-                val apiKey = obj.optString("apiKey", "").trim()
+                val secureKey = secureCredentials[id]?.get("apiKey")?.trim().orEmpty()
+                val apiKey = secureKey.ifEmpty { obj.optString("apiKey", "").trim() }
                 if (host.isEmpty() || apiKey.isEmpty()) continue
                 list.add(
                     WidgetAccount(
-                        id = obj.optString("id", "$i"),
+                        id = id,
                         name = obj.optString("name", "Emoncms").ifBlank { "Emoncms" },
                         host = host,
                         apiKey = apiKey,
@@ -97,20 +100,61 @@ object EmoncmsWidgetStore {
     }
 
     /**
-     * Resolves the latest baseUrl/apiKey for [accountId] from Flutter prefs if available,
-     * falling back to the widget's saved credentials snapshot.
+     * Resolves live (baseUrl, apiKey) strictly from the active encrypted account store.
+     * Returns `null` if the account has been deleted so widgets stop polling immediately.
      */
     fun resolveCredentials(
         context: Context,
         accountId: String,
-        fallbackBaseUrl: String,
-        fallbackApiKey: String,
-    ): Pair<String, String> {
-        val live = loadFlutterAccounts(context).firstOrNull { it.id == accountId }
-        return if (live != null) {
-            live.baseUrl to live.apiKey
-        } else {
-            fallbackBaseUrl to fallbackApiKey
+    ): Pair<String, String>? {
+        val live = loadFlutterAccounts(context).firstOrNull { it.id == accountId } ?: return null
+        if (live.baseUrl.isBlank() || live.apiKey.isBlank()) return null
+        return live.baseUrl to live.apiKey
+    }
+
+    /**
+     * Clears cached values and legacy credentials from any widget bound to a deleted [accountId].
+     */
+    fun clearWidgetsForAccount(context: Context, accountId: String) {
+        val manager = AppWidgetManager.getInstance(context)
+
+        val singleIds = manager.getAppWidgetIds(
+            ComponentName(context, SingleFeedWidgetProvider::class.java)
+        )
+        for (id in singleIds) {
+            val existing = loadSingleConfig(context, id) ?: continue
+            if (existing.accountId == accountId) {
+                val cleared = existing.copy(lastValue = null, lastUpdatedMs = 0L)
+                saveSingleConfig(context, cleared)
+                SingleFeedWidgetProvider.updateWidgetViews(
+                    context,
+                    manager,
+                    id,
+                    cleared,
+                    statusOverride = "Account removed",
+                )
+            }
+        }
+
+        val multiIds = manager.getAppWidgetIds(
+            ComponentName(context, MultiFeedWidgetProvider::class.java)
+        )
+        for (id in multiIds) {
+            val existing = loadMultiConfig(context, id) ?: continue
+            if (existing.accountId == accountId) {
+                val cleared = existing.copy(
+                    feeds = existing.feeds.map { it.copy(value = null) },
+                    lastUpdatedMs = 0L,
+                )
+                saveMultiConfig(context, cleared)
+                MultiFeedWidgetProvider.updateWidgetViews(
+                    context,
+                    manager,
+                    id,
+                    cleared,
+                    statusOverride = "Account removed",
+                )
+            }
         }
     }
 
@@ -118,8 +162,6 @@ object EmoncmsWidgetStore {
         val obj = JSONObject().apply {
             put("accountId", config.accountId)
             put("accountName", config.accountName)
-            put("baseUrl", config.baseUrl)
-            put("apiKey", config.apiKey)
             put("feedId", config.feedId)
             put("feedName", config.feedName)
             put("feedUnit", config.feedUnit)
@@ -144,8 +186,6 @@ object EmoncmsWidgetStore {
                 appWidgetId = appWidgetId,
                 accountId = obj.optString("accountId", ""),
                 accountName = obj.optString("accountName", "Emoncms"),
-                baseUrl = obj.optString("baseUrl", ""),
-                apiKey = obj.optString("apiKey", ""),
                 feedId = obj.optInt("feedId", 0),
                 feedName = obj.optString("feedName", "Feed"),
                 feedUnit = obj.optString("feedUnit", ""),
@@ -187,8 +227,6 @@ object EmoncmsWidgetStore {
         val obj = JSONObject().apply {
             put("accountId", config.accountId)
             put("accountName", config.accountName)
-            put("baseUrl", config.baseUrl)
-            put("apiKey", config.apiKey)
             put("title", config.title)
             put("feeds", feedsArr)
             put("lastUpdatedMs", config.lastUpdatedMs)
@@ -226,8 +264,6 @@ object EmoncmsWidgetStore {
                 appWidgetId = appWidgetId,
                 accountId = obj.optString("accountId", ""),
                 accountName = obj.optString("accountName", "Emoncms"),
-                baseUrl = obj.optString("baseUrl", ""),
-                apiKey = obj.optString("apiKey", ""),
                 title = obj.optString("title", "Emoncms"),
                 feeds = feeds,
                 lastUpdatedMs = obj.optLong("lastUpdatedMs", 0L),

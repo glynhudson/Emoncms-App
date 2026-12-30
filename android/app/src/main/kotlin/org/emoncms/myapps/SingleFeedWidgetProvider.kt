@@ -14,7 +14,6 @@ import java.util.concurrent.Executors
  */
 class SingleFeedWidgetProvider : AppWidgetProvider() {
     companion object {
-        const val ACTION_REFRESH = "org.emoncms.myapps.SINGLE_WIDGET_REFRESH"
         private val executor = Executors.newSingleThreadExecutor()
 
         fun refreshAll(context: Context) {
@@ -59,9 +58,9 @@ class SingleFeedWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.widget_single_root, openPending)
 
-            // Tap refresh icon -> instant live refresh
-            val refreshIntent = Intent(context, SingleFeedWidgetProvider::class.java).apply {
-                action = ACTION_REFRESH
+            // Tap refresh icon -> instant live refresh via non-exported receiver
+            val refreshIntent = Intent(context, WidgetRefreshReceiver::class.java).apply {
+                action = WidgetRefreshReceiver.ACTION_REFRESH_SINGLE
                 putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
             }
             val refreshPending = PendingIntent.getBroadcast(
@@ -85,20 +84,22 @@ class SingleFeedWidgetProvider : AppWidgetProvider() {
 
             updateWidgetViews(context, manager, appWidgetId, config, statusOverride = "Updating…")
             try {
-                val (baseUrl, apiKey) = EmoncmsWidgetStore.resolveCredentials(
-                    context,
-                    config.accountId,
-                    config.baseUrl,
-                    config.apiKey,
-                )
-                if (baseUrl.isBlank() || apiKey.isBlank()) {
-                    updateWidgetViews(context, manager, appWidgetId, config, statusOverride = "Check account")
+                val creds = EmoncmsWidgetStore.resolveCredentials(context, config.accountId)
+                if (creds == null) {
+                    val cleared = config.copy(lastValue = null, lastUpdatedMs = 0L)
+                    EmoncmsWidgetStore.saveSingleConfig(context, cleared)
+                    updateWidgetViews(
+                        context,
+                        manager,
+                        appWidgetId,
+                        cleared,
+                        statusOverride = "Account removed",
+                    )
                     return
                 }
+                val (baseUrl, apiKey) = creds
                 val values = EmoncmsWidgetApi.fetchLatestValues(baseUrl, apiKey, listOf(config.feedId))
                 val updated = config.copy(
-                    baseUrl = baseUrl,
-                    apiKey = apiKey,
                     lastValue = values[config.feedId] ?: config.lastValue,
                     lastUpdatedMs = System.currentTimeMillis(),
                 )
@@ -129,34 +130,6 @@ class SingleFeedWidgetProvider : AppWidgetProvider() {
                 }
             } finally {
                 pendingResult.finish()
-            }
-        }
-    }
-
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        if (intent.action == ACTION_REFRESH) {
-            val appWidgetId = intent.getIntExtra(
-                AppWidgetManager.EXTRA_APPWIDGET_ID,
-                AppWidgetManager.INVALID_APPWIDGET_ID,
-            )
-            val manager = AppWidgetManager.getInstance(context)
-            val pendingResult = goAsync()
-            executor.execute {
-                try {
-                    if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                        refreshSingleWidgetSync(context, manager, appWidgetId)
-                    } else {
-                        val ids = manager.getAppWidgetIds(
-                            ComponentName(context, SingleFeedWidgetProvider::class.java)
-                        )
-                        for (id in ids) {
-                            refreshSingleWidgetSync(context, manager, id)
-                        }
-                    }
-                } finally {
-                    pendingResult.finish()
-                }
             }
         }
     }

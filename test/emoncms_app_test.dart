@@ -8,6 +8,7 @@ import 'package:emoncms_app/screens/accounts_screen.dart';
 import 'package:emoncms_app/screens/feed_graph_screen.dart';
 import 'package:emoncms_app/screens/settings_screen.dart';
 import 'package:emoncms_app/services/app_state.dart';
+import 'package:emoncms_app/services/credential_store.dart';
 import 'package:emoncms_app/services/emoncms_api.dart';
 import 'package:emoncms_app/utils/gravatar.dart';
 import 'package:emoncms_app/widgets/account_avatar.dart';
@@ -72,22 +73,22 @@ void main() {
       id: '1',
       name: 'Main',
       host: 'emoncms.org',
-      apiKey: '82a1cb1cf5b17b6e9dd419edc6a17970',
+      apiKey: 'test_read_api_key_placeholder',
       useSsl: true,
     );
 
     test('builds embedded app WebView URLs with embed=1 to hide Emoncms top bar', () {
       expect(
         EmoncmsApi.buildAppViewUrl(account, 'MyHeatpump').toString(),
-        'https://emoncms.org/app/view?name=MyHeatpump&readkey=82a1cb1cf5b17b6e9dd419edc6a17970&embed=1',
+        'https://emoncms.org/app/view?name=MyHeatpump&readkey=test_read_api_key_placeholder&embed=1',
       );
       expect(
         EmoncmsApi.buildAppViewUrl(account, 'MyElectricFlow').toString(),
-        'https://emoncms.org/app/view?name=MyElectricFlow&readkey=82a1cb1cf5b17b6e9dd419edc6a17970&embed=1',
+        'https://emoncms.org/app/view?name=MyElectricFlow&readkey=test_read_api_key_placeholder&embed=1',
       );
       expect(
         EmoncmsApi.buildAppViewUrl(account, 'MySolar').toString(),
-        'https://emoncms.org/app/view?name=MySolar&readkey=82a1cb1cf5b17b6e9dd419edc6a17970&embed=1',
+        'https://emoncms.org/app/view?name=MySolar&readkey=test_read_api_key_placeholder&embed=1',
       );
     });
 
@@ -95,7 +96,7 @@ void main() {
       const dash = EmoncmsDashboard(id: 42, name: 'Home Overview');
       expect(
         EmoncmsApi.buildDashboardViewUrl(account, dash).toString(),
-        'https://emoncms.org/dashboard/view?id=42&readkey=82a1cb1cf5b17b6e9dd419edc6a17970&embed=1',
+        'https://emoncms.org/dashboard/view?id=42&readkey=test_read_api_key_placeholder&embed=1',
       );
     });
 
@@ -183,15 +184,21 @@ void main() {
 
       final createdId = await api.createSavedGraph(rwAccount, payload);
       expect(createdId, 42);
-      expect(recorded[0].url.queryParameters['apikey'], 'write_key_999');
+      expect(recorded[0].url.queryParameters.containsKey('apikey'), isFalse);
+      expect(recorded[0].headers['Authorization'], 'Bearer write_key_999');
+      expect(recorded[0].bodyFields['apikey'], 'write_key_999');
       expect(recorded[0].bodyFields['data'], contains('Solar%20%26%20Grid'));
 
       await api.updateSavedGraph(rwAccount, 42, {...payload, 'name': 'Renamed Graph'});
+      expect(recorded[1].url.queryParameters.containsKey('apikey'), isFalse);
+      expect(recorded[1].headers['Authorization'], 'Bearer write_key_999');
       expect(recorded[1].bodyFields['id'], '42');
       expect(recorded[1].bodyFields['data'], contains('Renamed%20Graph'));
 
       await api.deleteSavedGraph(rwAccount, 42);
       expect(recorded[2].url.path, '/graph/delete.json');
+      expect(recorded[2].url.queryParameters.containsKey('apikey'), isFalse);
+      expect(recorded[2].headers['Authorization'], 'Bearer write_key_999');
       expect(recorded[2].bodyFields['id'], '42');
     });
 
@@ -852,6 +859,196 @@ void main() {
       await tester.tap(find.text('Dashboards'));
       await tester.pumpAndSettle();
       expect(tapped, AppDestination.dashboards);
+    });
+  });
+
+  group('Security hardening', () {
+    test('REST GET requests send Authorization Bearer header and omit apikey from URL query', () async {
+      final recorded = <http.Request>[];
+      final api = EmoncmsApi(
+        client: MockClient((req) async {
+          recorded.add(req);
+          if (req.url.path.endsWith('/user/get.json')) {
+            return http.Response(jsonEncode({'gravatar': 'user@example.com'}), 200);
+          }
+          return http.Response('[]', 200);
+        }),
+      );
+
+      const account = EmoncmsAccount(
+        id: '1',
+        name: 'Main',
+        host: 'emoncms.org',
+        apiKey: 'secret_read_key',
+        writeApiKey: 'secret_write_key',
+      );
+
+      await api.fetchFeeds(account);
+      await api.fetchGravatarHash(account);
+
+      expect(recorded.length, 2);
+      expect(recorded[0].url.queryParameters.containsKey('apikey'), isFalse);
+      expect(recorded[0].headers['Authorization'], 'Bearer secret_read_key');
+      // fetchGravatarHash must never transmit writeApiKey
+      expect(recorded[1].url.queryParameters.containsKey('apikey'), isFalse);
+      expect(recorded[1].headers['Authorization'], 'Bearer secret_read_key');
+    });
+
+    test('sanitizeErrorMessage redacts API keys and strips ClientException URIs', () {
+      final err = http.ClientException(
+        'Connection closed before full header was received',
+        Uri.parse('https://emoncms.org/graph/create.json?apikey=super_secret_rw_key'),
+      );
+      final sanitized = EmoncmsApi.sanitizeErrorMessage(err);
+      expect(sanitized, isNot(contains('super_secret_rw_key')));
+      expect(sanitized, isNot(contains('uri=')));
+      expect(sanitized, contains('Connection closed'));
+
+      final redacted = EmoncmsApi.redactSensitiveText(
+        'Failed loading https://emoncms.org/app/view?readkey=abc123&password=pw',
+      );
+      expect(redacted, isNot(contains('abc123')));
+      expect(redacted, isNot(contains('=pw')));
+      expect(redacted, contains('readkey=[REDACTED]'));
+    });
+
+    test('authenticate rejects cleartext HTTP for emoncms.org and awaits logout on profile failure', () async {
+      final calls = <String>[];
+      final api = EmoncmsApi(
+        client: MockClient((req) async {
+          calls.add(req.url.path);
+          if (req.url.path.endsWith('/user/auth.json')) {
+            return http.Response(
+              jsonEncode({'success': true, 'userid': 1, 'apikey_read': 'rk', 'apikey_write': 'wk'}),
+              200,
+            );
+          }
+          if (req.url.path.endsWith('/user/login.json')) {
+            return http.Response(
+              jsonEncode({'success': true}),
+              200,
+              headers: {
+                'set-cookie': 'EMONCMS_SESSID=sess999; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/; HttpOnly',
+              },
+            );
+          }
+          if (req.url.path.endsWith('/user/get.json')) {
+            return http.Response('server error', 500);
+          }
+          if (req.url.path.endsWith('/user/logout.json')) {
+            expect(req.headers['Cookie'], 'EMONCMS_SESSID=sess999');
+            return http.Response(jsonEncode({'success': true}), 200);
+          }
+          return http.Response('not found', 404);
+        }),
+      );
+
+      await expectLater(
+        api.authenticate(
+          host: 'emoncms.org',
+          useSsl: false,
+          username: 'u',
+          password: 'p',
+        ),
+        throwsA(isA<EmoncmsApiException>()),
+      );
+
+      await api.authenticate(
+        host: 'emoncms.org',
+        useSsl: true,
+        username: 'u',
+        password: 'p',
+      );
+      expect(calls, containsAllInOrder(['/user/auth.json', '/user/login.json', '/user/get.json', '/user/logout.json']));
+    });
+
+    test('host validation, LAN detection, and QR parsing reject unsafe authority inputs', () {
+      expect(EmoncmsAccount.validateHost('emoncms.org'), isNull);
+      expect(EmoncmsAccount.validateHost('192.168.1.50:8080/emoncms'), isNull);
+      expect(EmoncmsAccount.validateHost('emoncms.org@evil.example'), isNotNull);
+      expect(EmoncmsAccount.validateHost('emoncms.org?x=1'), isNotNull);
+      expect(EmoncmsAccount.validateHost('emoncms.org#frag'), isNotNull);
+      expect(EmoncmsAccount.validateHost('   '), isNotNull);
+
+      expect(EmoncmsAccount.isLocalNetworkHost('192.168.1.50/emoncms'), isTrue);
+      expect(EmoncmsAccount.isLocalNetworkHost('10.0.0.5'), isTrue);
+      expect(EmoncmsAccount.isLocalNetworkHost('emonpi.local'), isTrue);
+      expect(EmoncmsAccount.isLocalNetworkHost('emoncms.org'), isFalse);
+      expect(EmoncmsAccount.isLocalNetworkHost('8.8.8.8'), isFalse);
+
+      expect(
+        EmoncmsAccount.parseQrCode('https://emoncms.org@evil.example/app?readkey=abc123'),
+        isNull,
+      );
+    });
+
+    test('EmoncmsWebView.isAllowedNavigation enforces same origin and prevents scheme downgrade', () {
+      final base = Uri.parse('https://emoncms.org/app/view?name=MyHeatpump&readkey=rk&embed=1');
+      expect(EmoncmsWebView.isAllowedNavigation(base, 'https://emoncms.org/app/view?name=MySolar'), isTrue);
+      expect(EmoncmsWebView.isAllowedNavigation(base, 'http://emoncms.org/app/view'), isFalse);
+      expect(EmoncmsWebView.isAllowedNavigation(base, 'https://evil.example/phish'), isFalse);
+      expect(EmoncmsWebView.isAllowedNavigation(base, 'file:///etc/hosts'), isFalse);
+      expect(EmoncmsWebView.isAllowedNavigation(base, 'javascript:alert(1)'), isFalse);
+      expect(EmoncmsWebView.isAllowedNavigation(base, 'intent://scan'), isFalse);
+    });
+
+    test('AppState migrates plaintext secrets into CredentialStore and clears them on delete', () async {
+      const legacyAccount = EmoncmsAccount(
+        id: 'acc_sec',
+        name: 'Home',
+        host: 'emoncms.org',
+        apiKey: 'read_secret_1',
+        writeApiKey: 'write_secret_2',
+      );
+      SharedPreferences.setMockInitialValues({
+        'emoncms_v3_accounts': EmoncmsAccount.encodeList([legacyAccount]),
+        'emoncms_v3_active_account': 'acc_sec',
+        'emoncms_v3_refresh_seconds': 0,
+      });
+
+      final secureStore = InMemoryCredentialStore();
+      final state = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+        credentialStore: secureStore,
+      );
+      await state.init();
+
+      // In-memory account retains keys
+      expect(state.activeAccount?.apiKey, 'read_secret_1');
+      expect(state.activeAccount?.writeApiKey, 'write_secret_2');
+
+      // Secure store holds secrets while SharedPreferences metadata has NO plaintext secrets
+      expect(secureStore.snapshot['acc_sec']?.apiKey, 'read_secret_1');
+      expect(secureStore.snapshot['acc_sec']?.writeApiKey, 'write_secret_2');
+      final prefs = await SharedPreferences.getInstance();
+      final rawPrefsJson = prefs.getString('emoncms_v3_accounts') ?? '';
+      expect(rawPrefsJson, isNot(contains('read_secret_1')));
+      expect(rawPrefsJson, isNot(contains('write_secret_2')));
+
+      // Deleting account purges secrets from CredentialStore
+      await state.deleteAccount('acc_sec');
+      expect(secureStore.snapshot.containsKey('acc_sec'), isFalse);
+      expect(state.accounts, isEmpty);
+    });
+
+    test('AppState gravatarEnabled toggle persists and disables Gravatar lookup', () async {
+      SharedPreferences.setMockInitialValues({'emoncms_v3_refresh_seconds': 0});
+      final state = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+        credentialStore: InMemoryCredentialStore(),
+      );
+      await state.init();
+      expect(state.gravatarEnabled, isTrue);
+
+      await state.setGravatarEnabled(false);
+      expect(state.gravatarEnabled, isFalse);
+
+      final reloaded = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+        credentialStore: InMemoryCredentialStore(),
+      );
+      await reloaded.init();
+      expect(reloaded.gravatarEnabled, isFalse);
     });
   });
 }

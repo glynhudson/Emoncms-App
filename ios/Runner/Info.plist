@@ -32,7 +32,7 @@
 	<string>Local network access allows connecting to a local emonPi or Emoncms server on your LAN.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>NSAllowsArbitraryLoads</key>
+		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
 	<key>UIApplicationSceneManifest</key>

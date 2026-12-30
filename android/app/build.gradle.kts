@@ -34,6 +34,9 @@ val hasReleaseSigning = resolvedStoreFile != null &&
     !resolvedKeyAlias.isNullOrBlank() &&
     !resolvedKeyPassword.isNullOrBlank()
 
+val allowDebugReleaseSigning =
+    System.getenv("ALLOW_DEBUG_RELEASE_SIGNING")?.equals("true", ignoreCase = true) == true
+
 android {
     namespace = "org.emoncms.myapps"
     compileSdk = 36
@@ -66,14 +69,34 @@ android {
 
     buildTypes {
         release {
-            // Use the configured release keystore (from GitHub Secrets or android/key.properties)
-            // when available, falling back to debug keys so local/PR test builds work out of the box.
-            signingConfig = if (hasReleaseSigning) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+
+            // Require release signing credentials by default so releases cannot silently ship
+            // debug-signed binaries. Set ALLOW_DEBUG_RELEASE_SIGNING=true only for PR/local tests.
+            signingConfig = when {
+                hasReleaseSigning -> signingConfigs.getByName("release")
+                allowDebugReleaseSigning -> signingConfigs.getByName("debug")
+                else -> null
             }
         }
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val buildingRelease = allTasks.any {
+        val n = it.name.lowercase()
+        n.contains("release") && (n.contains("assemble") || n.contains("bundle") || n.contains("package"))
+    }
+    if (buildingRelease && !hasReleaseSigning && !allowDebugReleaseSigning) {
+        throw GradleException(
+            "Release signing keystore is not configured. Provide ANDROID_KEYSTORE_* secrets or android/key.properties, " +
+                "or set ALLOW_DEBUG_RELEASE_SIGNING=true explicitly for non-release test builds."
+        )
     }
 }
 
