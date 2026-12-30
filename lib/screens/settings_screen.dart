@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../services/app_state.dart';
 import '../widgets/full_screen_overlay.dart';
+import '../widgets/menu_order_sheet.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key, required this.appState});
@@ -16,6 +17,16 @@ class SettingsScreen extends StatelessWidget {
         Card(
           child: Column(
             children: [
+              ListTile(
+                leading: const Icon(Icons.reorder_outlined),
+                title: const Text('Menu Order & Startup Screen'),
+                subtitle: Text(
+                  'Opens first to: ${appsDashboardsLabel(appState.initialDestination)}',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => showMenuOrderSheet(context, appState),
+              ),
+              const Divider(height: 1),
               SwitchListTile(
                 secondary: const Icon(Icons.fullscreen_outlined),
                 title: const Text('Full Screen View'),
@@ -97,7 +108,7 @@ class SettingsScreen extends StatelessWidget {
           child: ListTile(
             leading: Icon(Icons.info_outline),
             title: Text('Emoncms App'),
-            subtitle: Text('Version 3.4.3 (209) • OpenEnergyMonitor\nCross-platform Flutter (Android & iOS)'),
+            subtitle: Text('Version 3.4.4 (210) • OpenEnergyMonitor\nCross-platform Flutter (Android & iOS)'),
             isThreeLine: true,
           ),
         ),

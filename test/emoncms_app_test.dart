@@ -717,4 +717,141 @@ void main() {
       expect(state.showFeedTagOnGraphs, isFalse);
     });
   });
+
+  group('Customizable Menu Order & Startup Screen', () {
+    test('uses requested default order and opens top item on app startup', () async {
+      const account = EmoncmsAccount(
+        id: 'acc_1',
+        name: 'Home',
+        host: 'emoncms.org',
+        apiKey: 'read_key_123',
+      );
+      SharedPreferences.setMockInitialValues({
+        'emoncms_v3_accounts': EmoncmsAccount.encodeList([account]),
+        'emoncms_v3_active_account': 'acc_1',
+        'emoncms_v3_refresh_seconds': 0,
+      });
+
+      final state1 = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+      );
+      await state1.init();
+
+      expect(state1.appsDashboardsOrder, const [
+        AppDestination.myElectric,
+        AppDestination.myElectricFlow,
+        AppDestination.myHeatpump,
+        AppDestination.apps,
+        AppDestination.dashboards,
+      ]);
+      expect(state1.destination, AppDestination.myElectric);
+
+      // Move My Heatpump (index 2) to the top (index 0)
+      await state1.reorderAppsDashboards(2, 0);
+      expect(state1.appsDashboardsOrder.first, AppDestination.myHeatpump);
+      expect(state1.initialDestination, AppDestination.myHeatpump);
+
+      // Re-open app with a fresh AppState — should open straight to My Heatpump
+      final state2 = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+      );
+      await state2.init();
+      expect(state2.appsDashboardsOrder.first, AppDestination.myHeatpump);
+      expect(state2.destination, AppDestination.myHeatpump);
+
+      // Reset restores default order
+      await state2.resetAppsDashboardsOrder();
+      expect(state2.appsDashboardsOrder, AppState.defaultAppsDashboardsOrder);
+    });
+
+    test('normalizes partial, duplicate, or unknown saved menu order values safely', () {
+      final normalized = AppState.normalizeAppsDashboardsOrder([
+        'dashboards',
+        'unknownItem',
+        'dashboards',
+        'myHeatpump',
+      ]);
+      expect(normalized, const [
+        AppDestination.dashboards,
+        AppDestination.myHeatpump,
+        AppDestination.myElectric,
+        AppDestination.myElectricFlow,
+        AppDestination.apps,
+      ]);
+    });
+
+    testWidgets('AppDrawer renders custom order, maps taps accurately, and opens reorder sheet', (
+      tester,
+    ) async {
+      const account = EmoncmsAccount(
+        id: 'acc_1',
+        name: 'Home',
+        host: 'emoncms.org',
+        apiKey: 'read_key_123',
+      );
+      SharedPreferences.setMockInitialValues({
+        'emoncms_v3_accounts': EmoncmsAccount.encodeList([account]),
+        'emoncms_v3_active_account': 'acc_1',
+        'emoncms_v3_refresh_seconds': 0,
+      });
+
+      final state = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+      );
+      await state.init();
+
+      await state.setAppsDashboardsOrder(const [
+        AppDestination.myHeatpump,
+        AppDestination.myElectricFlow,
+        AppDestination.dashboards,
+        AppDestination.myElectric,
+        AppDestination.apps,
+      ]);
+
+      AppDestination? tapped;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ListenableBuilder(
+              listenable: state,
+              builder: (_, _) => AppDrawer(
+                appState: state,
+                onSelectDestination: (d) => tapped = d,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Verify vertical order matches custom order
+      final yHeatpump = tester.getTopLeft(find.text('My Heatpump')).dy;
+      final yFlow = tester.getTopLeft(find.text('My Electric Flow')).dy;
+      final yDash = tester.getTopLeft(find.text('Dashboards')).dy;
+      final yElectric = tester.getTopLeft(find.text('My Electric')).dy;
+      final yApps = tester.getTopLeft(find.text('All Apps')).dy;
+      expect(yHeatpump, lessThan(yFlow));
+      expect(yFlow, lessThan(yDash));
+      expect(yDash, lessThan(yElectric));
+      expect(yElectric, lessThan(yApps));
+
+      // Open the reorder sheet from the drawer button and move My Electric Flow to the top
+      await tester.tap(find.byTooltip('Customize menu order'));
+      await tester.pumpAndSettle();
+      expect(find.text('Customize Menu Order'), findsOneWidget);
+      expect(find.text('Startup'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Move My Electric Flow up'));
+      await tester.pumpAndSettle();
+      expect(state.initialDestination, AppDestination.myElectricFlow);
+
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+
+      // Verify tapping a reordered item selects the exact destination (not enum index)
+      await tester.tap(find.text('Dashboards'));
+      await tester.pumpAndSettle();
+      expect(tapped, AppDestination.dashboards);
+    });
+  });
 }
