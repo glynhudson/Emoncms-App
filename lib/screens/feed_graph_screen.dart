@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/emoncms_extras.dart';
 import '../models/emoncms_feed.dart';
 import '../services/app_state.dart';
+import '../services/emoncms_api.dart';
 import '../widgets/full_screen_overlay.dart';
 import '../widgets/stat_card.dart';
 import '../widgets/time_series_chart.dart';
@@ -106,7 +107,7 @@ class _FeedGraphScreenState extends State<FeedGraphScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = EmoncmsApi.sanitizeErrorMessage(e);
         _loading = false;
       });
     }
@@ -388,7 +389,7 @@ class _FeedGraphScreenState extends State<FeedGraphScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to save graph: $e')),
+        SnackBar(content: Text('Failed to save graph: ${EmoncmsApi.sanitizeErrorMessage(e)}')),
       );
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -462,7 +463,7 @@ class _FeedGraphScreenState extends State<FeedGraphScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to rename graph: $e')),
+        SnackBar(content: Text('Failed to rename graph: ${EmoncmsApi.sanitizeErrorMessage(e)}')),
       );
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -511,7 +512,7 @@ class _FeedGraphScreenState extends State<FeedGraphScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to delete graph: $e')),
+        SnackBar(content: Text('Failed to delete graph: ${EmoncmsApi.sanitizeErrorMessage(e)}')),
       );
       setState(() => _saving = false);
     }

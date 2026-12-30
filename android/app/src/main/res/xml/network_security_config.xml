@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Allow HTTP for user-configured local LAN emonPi/Emoncms servers (app warns before HTTP login). -->
+    <base-config cleartextTrafficPermitted="true" />
+
+    <!-- Enforce HTTPS strictly for public cloud domains. -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">emoncms.org</domain>
+        <domain includeSubdomains="true">gravatar.com</domain>
+    </domain-config>
+</network-security-config>

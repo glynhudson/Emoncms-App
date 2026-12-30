@@ -1,7 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 
-/// Embedded Emoncms WebView with loading indicator, error handling, and reload support.
+/// Embedded Emoncms WebView with loading indicator, origin restriction, error handling, and reload support.
 class EmoncmsWebView extends StatefulWidget {
   const EmoncmsWebView({
     super.key,
@@ -14,7 +15,26 @@ class EmoncmsWebView extends StatefulWidget {
   final ValueChanged<WebViewController>? onControllerReady;
   final bool hideSiteChrome;
 
-  /// JavaScript run after page load to:
+  /// Returns `true` only when [targetUrl] uses HTTP(S), stays on the same
+  /// host and port as [baseUrl], and does not downgrade an HTTPS account to HTTP.
+  static bool isAllowedNavigation(Uri baseUrl, String targetUrl) {
+    final target = Uri.tryParse(targetUrl);
+    if (target == null) return false;
+    final baseScheme = baseUrl.scheme.toLowerCase();
+    final targetScheme = target.scheme.toLowerCase();
+    if (targetScheme != 'http' && targetScheme != 'https') {
+      return false;
+    }
+    if (baseScheme == 'https' && targetScheme != 'https') {
+      return false;
+    }
+    if (target.host.toLowerCase() != baseUrl.host.toLowerCase()) {
+      return false;
+    }
+    return target.port == baseUrl.port;
+  }
+
+  /// JavaScript run after same-origin page load to:
   /// 1. Hide Emoncms site chrome (`.menu-top`, `#topnav`, `#footer`) if present.
   /// 2. Load `Theme/css/svg-icons.css` when omitted by Emoncms `Theme/embed.php`,
   ///    restoring zoom (+/-), pan (</>), calendar, bar-chart, and wrench icons.
@@ -35,7 +55,8 @@ class EmoncmsWebView extends StatefulWidget {
         function(link) { return (link.getAttribute('href') || '').indexOf('svg-icons.css') !== -1; }
       );
       if (!hasSvgIcons && !document.getElementById('emoncms-app-svg-icons')) {
-        var basePath = (typeof window.path === 'string' && window.path.length > 0) ? window.path : '/';
+        var rawPath = (typeof window.path === 'string' && window.path.length > 0) ? window.path : '/';
+        var basePath = (rawPath.charAt(0) === '/' && rawPath.indexOf('//') !== 0) ? rawPath : '/';
         if (basePath.charAt(basePath.length - 1) !== '/') basePath += '/';
         var link = document.createElement('link');
         link.id = 'emoncms-app-svg-icons';
@@ -55,6 +76,18 @@ class _EmoncmsWebViewState extends State<EmoncmsWebView> {
   int _progress = 0;
   String? _error;
 
+  void _configureAndroidSecurity() {
+    final platform = _controller.platform;
+    if (platform is AndroidWebViewController) {
+      platform.setAllowFileAccess(false).catchError((_) {});
+      platform.setAllowContentAccess(false).catchError((_) {});
+      platform.setGeolocationEnabled(false).catchError((_) {});
+      if (widget.url.scheme.toLowerCase() == 'https') {
+        platform.setMixedContentMode(MixedContentMode.neverAllow).catchError((_) {});
+      }
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -63,6 +96,12 @@ class _EmoncmsWebViewState extends State<EmoncmsWebView> {
       ..setBackgroundColor(const Color(0xFF12161C))
       ..setNavigationDelegate(
         NavigationDelegate(
+          onNavigationRequest: (request) {
+            if (EmoncmsWebView.isAllowedNavigation(widget.url, request.url)) {
+              return NavigationDecision.navigate;
+            }
+            return NavigationDecision.prevent;
+          },
           onProgress: (progress) {
             if (mounted) setState(() => _progress = progress);
           },
@@ -74,8 +113,9 @@ class _EmoncmsWebViewState extends State<EmoncmsWebView> {
               });
             }
           },
-          onPageFinished: (_) {
-            if (widget.hideSiteChrome) {
+          onPageFinished: (url) {
+            if (widget.hideSiteChrome &&
+                EmoncmsWebView.isAllowedNavigation(widget.url, url)) {
               _controller.runJavaScript(EmoncmsWebView.embedFixupJs).catchError((_) {});
             }
             if (mounted) setState(() => _progress = 100);
@@ -86,8 +126,9 @@ class _EmoncmsWebViewState extends State<EmoncmsWebView> {
             }
           },
         ),
-      )
-      ..loadRequest(widget.url);
+      );
+    _configureAndroidSecurity();
+    _controller.loadRequest(widget.url);
 
     widget.onControllerReady?.call(_controller);
   }
@@ -100,6 +141,7 @@ class _EmoncmsWebViewState extends State<EmoncmsWebView> {
         _error = null;
         _progress = 0;
       });
+      _configureAndroidSecurity();
       _controller.loadRequest(widget.url);
     }
   }

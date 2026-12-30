@@ -67,7 +67,16 @@ class WidgetConfigActivity : Activity() {
         }
 
         val info = AppWidgetManager.getInstance(this).getAppWidgetInfo(appWidgetId)
-        isMultiMode = info?.provider?.className == MultiFeedWidgetProvider::class.java.name
+        val provider = info?.provider
+        val validProvider = provider != null &&
+            provider.packageName == packageName &&
+            (provider.className == SingleFeedWidgetProvider::class.java.name ||
+                provider.className == MultiFeedWidgetProvider::class.java.name)
+        if (!validProvider) {
+            finish()
+            return
+        }
+        isMultiMode = provider.className == MultiFeedWidgetProvider::class.java.name
 
         tvTitle = findViewById(R.id.tv_config_title)
         tvSubtitle = findViewById(R.id.tv_config_subtitle)
@@ -204,7 +213,11 @@ class WidgetConfigActivity : Activity() {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     progressBar.visibility = View.GONE
                     tvEmpty.visibility = View.VISIBLE
-                    tvEmpty.text = "Could not load feeds from ${account.normalizedHost}:\n${e.message}"
+                    val safeDetail = when (e) {
+                        is IllegalStateException -> e.message ?: "Request failed"
+                        else -> "Check server address, HTTPS settings, and network connection."
+                    }
+                    tvEmpty.text = "Could not load feeds from ${account.normalizedHost}:\n$safeDetail"
                 }
             }
         }
@@ -302,8 +315,6 @@ class WidgetConfigActivity : Activity() {
                 appWidgetId = appWidgetId,
                 accountId = account.id,
                 accountName = account.name,
-                baseUrl = account.baseUrl,
-                apiKey = account.apiKey,
                 title = enteredTitle.ifBlank { account.name },
                 feeds = chosenFeeds.take(MultiFeedWidgetProvider.MAX_FEEDS),
                 lastUpdatedMs = now,
@@ -317,8 +328,6 @@ class WidgetConfigActivity : Activity() {
                 appWidgetId = appWidgetId,
                 accountId = account.id,
                 accountName = account.name,
-                baseUrl = account.baseUrl,
-                apiKey = account.apiKey,
                 feedId = feed.id,
                 feedName = feed.name,
                 feedUnit = feed.unit,

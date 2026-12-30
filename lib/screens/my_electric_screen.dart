@@ -138,7 +138,7 @@ class _MyElectricScreenState extends State<MyElectricScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = EmoncmsApi.sanitizeErrorMessage(e);
         _loading = false;
       });
     }

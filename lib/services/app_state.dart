@@ -4,10 +4,12 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 
 import '../models/emoncms_account.dart';
 import '../models/emoncms_extras.dart';
 import '../models/emoncms_feed.dart';
+import 'credential_store.dart';
 import 'emoncms_api.dart';
 
 enum AppDestination {
@@ -23,7 +25,9 @@ enum AppDestination {
 }
 
 class AppState extends ChangeNotifier {
-  AppState({EmoncmsApi? api}) : api = api ?? EmoncmsApi();
+  AppState({EmoncmsApi? api, CredentialStore? credentialStore})
+      : api = api ?? EmoncmsApi(),
+        credentialStore = credentialStore ?? const PlatformSecureCredentialStore();
 
   static const _prefsAccountsKey = 'emoncms_v3_accounts';
   static const _prefsActiveAccountKey = 'emoncms_v3_active_account';
@@ -31,6 +35,7 @@ class AppState extends ChangeNotifier {
   static const _prefsRefreshSecondsKey = 'emoncms_v3_refresh_seconds';
   static const _prefsThemeModeKey = 'emoncms_v3_theme_mode';
   static const _prefsShowFeedTagOnGraphsKey = 'emoncms_v3_show_feed_tag_on_graphs';
+  static const _prefsGravatarEnabledKey = 'emoncms_v3_gravatar_enabled';
   static const _prefsMenuOrderKey = 'emoncms_v3_apps_dashboards_order';
   static const _prefsLegacyMigratedKey = 'emoncms_v3_legacy_migrated';
   static const _migrationChannel = MethodChannel('org.emoncms.myapps/legacy_migration');
@@ -46,6 +51,7 @@ class AppState extends ChangeNotifier {
   ];
 
   final EmoncmsApi api;
+  final CredentialStore credentialStore;
 
   List<EmoncmsAccount> _accounts = [];
   String? _activeAccountId;
@@ -61,6 +67,7 @@ class AppState extends ChangeNotifier {
   int _refreshSeconds = 10;
   ThemeMode _themeMode = ThemeMode.dark;
   bool _showFeedTagOnGraphs = false;
+  bool _gravatarEnabled = true;
   List<AppDestination> _appsDashboardsOrder =
       List<AppDestination>.from(defaultAppsDashboardsOrder);
   AppDestination _destination = defaultAppsDashboardsOrder.first;
@@ -90,6 +97,7 @@ class AppState extends ChangeNotifier {
   int get refreshSeconds => _refreshSeconds;
   ThemeMode get themeMode => _themeMode;
   bool get showFeedTagOnGraphs => _showFeedTagOnGraphs;
+  bool get gravatarEnabled => _gravatarEnabled;
   List<AppDestination> get appsDashboardsOrder => List.unmodifiable(_appsDashboardsOrder);
   AppDestination get initialDestination => _appsDashboardsOrder.first;
   AppDestination get destination => _destination;
@@ -116,13 +124,38 @@ class AppState extends ChangeNotifier {
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
-    _accounts = EmoncmsAccount.decodeList(prefs.getString(_prefsAccountsKey) ?? '');
+    final rawAccountsJson = prefs.getString(_prefsAccountsKey) ?? '';
+    final loadedAccounts = EmoncmsAccount.decodeList(rawAccountsJson);
+    final storedSecrets = await credentialStore.loadAll();
+
+    var needsSecretMigration = false;
+    _accounts = loadedAccounts.map((account) {
+      final hasPlaintextSecrets =
+          account.apiKey.trim().isNotEmpty || (account.writeApiKey?.trim().isNotEmpty ?? false);
+      if (hasPlaintextSecrets && storedSecrets != null) {
+        needsSecretMigration = true;
+      }
+      final secure = storedSecrets?[account.id];
+      if (secure == null) return account;
+      return account.copyWith(
+        apiKey: secure.apiKey.isNotEmpty ? secure.apiKey : account.apiKey,
+        writeApiKey: (secure.writeApiKey != null && secure.writeApiKey!.isNotEmpty)
+            ? secure.writeApiKey
+            : account.writeApiKey,
+      );
+    }).toList();
+
+    if (needsSecretMigration) {
+      await _persistAccounts();
+    }
+
     _activeAccountId = prefs.getString(_prefsActiveAccountKey);
     _keepScreenOn = prefs.getBool(_prefsKeepScreenOnKey) ?? false;
     _refreshSeconds = prefs.getInt(_prefsRefreshSecondsKey) ?? 10;
     final themeIndex = prefs.getInt(_prefsThemeModeKey) ?? ThemeMode.dark.index;
     _themeMode = ThemeMode.values[themeIndex.clamp(0, ThemeMode.values.length - 1)];
     _showFeedTagOnGraphs = prefs.getBool(_prefsShowFeedTagOnGraphsKey) ?? false;
+    _gravatarEnabled = prefs.getBool(_prefsGravatarEnabledKey) ?? true;
     _appsDashboardsOrder = normalizeAppsDashboardsOrder(prefs.getStringList(_prefsMenuOrderKey));
 
     if (_accounts.isEmpty && !(prefs.getBool(_prefsLegacyMigratedKey) ?? false)) {
@@ -174,6 +207,8 @@ class AppState extends ChangeNotifier {
           _accounts = migrated;
           _activeAccountId = currentId ?? migrated.first.id;
           await _persistAccounts();
+          // Remove plaintext legacy v2.x SharedPreferences now that credentials are migrated.
+          await _migrationChannel.invokeMethod<void>('clearLegacyAccounts').catchError((_) {});
         }
       }
     } catch (_) {
@@ -231,6 +266,7 @@ class AppState extends ChangeNotifier {
     }
     _activeAccountId ??= account.id;
     await _persistAccounts();
+    _refreshAndroidHomeWidgets();
     notifyListeners();
 
     if (activeAccount?.id == account.id && account.isConfigured) {
@@ -252,6 +288,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> deleteAccount(String id) async {
     _accounts.removeWhere((a) => a.id == id);
+    _gravatarCheckedAccounts.remove(id);
     if (_activeAccountId == id) {
       _activeAccountId = _accounts.isNotEmpty ? _accounts.first.id : null;
       _feeds = [];
@@ -260,7 +297,10 @@ class AppState extends ChangeNotifier {
       _savedGraphs = [];
       _feedsError = null;
     }
+    await credentialStore.deleteAccount(id);
     await _persistAccounts();
+    _clearAndroidWidgetsForAccount(id);
+    _clearWebViewData();
     notifyListeners();
     if (activeAccount != null && activeAccount!.isConfigured) {
       await refreshFeeds();
@@ -305,7 +345,7 @@ class AppState extends ChangeNotifier {
       _refreshAndroidHomeWidgets();
       _maybeFetchGravatar(account);
     } catch (e) {
-      _feedsError = e.toString();
+      _feedsError = EmoncmsApi.sanitizeErrorMessage(e);
     } finally {
       _loadingFeeds = false;
       notifyListeners();
@@ -313,7 +353,9 @@ class AppState extends ChangeNotifier {
   }
 
   void _maybeFetchGravatar(EmoncmsAccount account) {
-    if (account.gravatarHash != null || _gravatarCheckedAccounts.contains(account.id)) {
+    if (!_gravatarEnabled ||
+        account.gravatarHash != null ||
+        _gravatarCheckedAccounts.contains(account.id)) {
       return;
     }
     _gravatarCheckedAccounts.add(account.id);
@@ -330,6 +372,26 @@ class AppState extends ChangeNotifier {
   void _refreshAndroidHomeWidgets() {
     if (!Platform.isAndroid) return;
     _migrationChannel.invokeMethod<void>('refreshWidgets').catchError((_) {});
+  }
+
+  void _clearAndroidWidgetsForAccount(String accountId) {
+    if (!Platform.isAndroid) return;
+    _migrationChannel
+        .invokeMethod<void>('clearWidgetsForAccount', {'accountId': accountId})
+        .catchError((_) {});
+  }
+
+  void _clearWebViewData() {
+    if (Platform.isAndroid) {
+      _migrationChannel.invokeMethod<void>('clearWebViewData').catchError((_) {});
+    }
+    if (Platform.isAndroid || Platform.isIOS) {
+      try {
+        WebViewCookieManager().clearCookies().catchError((_) => false);
+      } catch (_) {
+        // Ignored when WebView platform is unavailable (e.g. unit/widget tests).
+      }
+    }
   }
 
   Future<void> setKeepScreenOn(bool enabled) async {
@@ -373,6 +435,14 @@ class AppState extends ChangeNotifier {
     _showFeedTagOnGraphs = value;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_prefsShowFeedTagOnGraphsKey, value);
+    notifyListeners();
+  }
+
+  Future<void> setGravatarEnabled(bool value) async {
+    if (_gravatarEnabled == value) return;
+    _gravatarEnabled = value;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefsGravatarEnabledKey, value);
     notifyListeners();
   }
 
@@ -431,8 +501,17 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _persistAccounts() async {
+    final secrets = <String, AccountCredentials>{
+      for (final a in _accounts)
+        a.id: AccountCredentials(apiKey: a.apiKey, writeApiKey: a.writeApiKey),
+    };
+    final savedSecurely = await credentialStore.saveAll(secrets);
+
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_prefsAccountsKey, EmoncmsAccount.encodeList(_accounts));
+    await prefs.setString(
+      _prefsAccountsKey,
+      EmoncmsAccount.encodeList(_accounts, includeSecrets: !savedSecurely),
+    );
     if (_activeAccountId != null) {
       await prefs.setString(_prefsActiveAccountKey, _activeAccountId!);
     } else {

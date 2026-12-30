@@ -32,8 +32,10 @@ class EmoncmsAccount {
   /// 'me_power', 'me_kwh', 'hp_elec', 'hp_heat', 'flow_solar', etc.
   final Map<String, int> feedOverrides;
 
-  String get normalizedHost {
-    var cleaned = host.trim();
+  String get normalizedHost => normalizeHostString(host);
+
+  static String normalizeHostString(String rawHost) {
+    var cleaned = rawHost.trim();
     cleaned = cleaned.replaceFirst(RegExp(r'^https?://', caseSensitive: false), '');
     while (cleaned.endsWith('/')) {
       cleaned = cleaned.substring(0, cleaned.length - 1);
@@ -41,9 +43,87 @@ class EmoncmsAccount {
     return cleaned;
   }
 
+  /// Validates a server host (hostname/IP with optional `:port` and `/subpath`).
+  /// Rejects credentials (`@`), query strings (`?`), fragments (`#`), and whitespace.
+  static String? validateHost(String? rawHost) {
+    final cleaned = normalizeHostString(rawHost ?? '');
+    if (cleaned.isEmpty) {
+      return 'Enter server host';
+    }
+    if (RegExp(r'[\s@#?\\]').hasMatch(cleaned) || cleaned.contains('..')) {
+      return 'Invalid server host (enter hostname or IP, optional :port/path)';
+    }
+    final uri = Uri.tryParse('https://$cleaned');
+    if (uri == null ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment) {
+      return 'Invalid server host format';
+    }
+    if (!RegExp(r'^[a-zA-Z0-9.\-:\[\]]+$').hasMatch(uri.host)) {
+      return 'Server host contains invalid characters';
+    }
+    return null;
+  }
+
+  /// Returns `true` for `emoncms.org` and its subdomains, which must always use HTTPS.
+  static bool isEmoncmsOrgHost(String rawHost) {
+    final cleaned = normalizeHostString(rawHost);
+    final uri = Uri.tryParse('https://$cleaned');
+    final h = uri?.host.toLowerCase() ?? '';
+    return h == 'emoncms.org' || h.endsWith('.emoncms.org');
+  }
+
+  /// Returns `true` if [rawHost] resolves to a private LAN IP, loopback, or local hostname.
+  static bool isLocalNetworkHost(String rawHost) {
+    final cleaned = normalizeHostString(rawHost);
+    final uri = Uri.tryParse('https://$cleaned');
+    var h = (uri?.host ?? '').toLowerCase();
+    if (h.isEmpty) return false;
+    if (h.startsWith('[') && h.endsWith(']')) {
+      h = h.substring(1, h.length - 1);
+    }
+
+    if (h == 'localhost' ||
+        h == '::1' ||
+        h.endsWith('.local') ||
+        h.endsWith('.lan') ||
+        h.endsWith('.home') ||
+        h.endsWith('.home.arpa') ||
+        (!h.contains('.') && !h.contains(':'))) {
+      return true;
+    }
+
+    // IPv6 ULA (fc00::/7) and link-local (fe80::/10)
+    if (h.contains(':')) {
+      return h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80:');
+    }
+
+    final octets = h.split('.');
+    if (octets.length == 4) {
+      final nums = octets.map(int.tryParse).toList();
+      if (nums.every((n) => n != null && n >= 0 && n <= 255)) {
+        final a = nums[0]!;
+        final b = nums[1]!;
+        if (a == 10 || a == 127) return true;
+        if (a == 192 && b == 168) return true;
+        if (a == 172 && b >= 16 && b <= 31) return true;
+        if (a == 169 && b == 254) return true;
+        if (a == 100 && b >= 64 && b <= 127) return true;
+      }
+    }
+    return false;
+  }
+
+  bool get isLocalHost => isLocalNetworkHost(normalizedHost);
+
+  bool get isEmoncmsOrg => isEmoncmsOrgHost(normalizedHost);
+
   String get baseUrl => '${useSsl ? 'https' : 'http'}://$normalizedHost';
 
-  bool get isConfigured => normalizedHost.isNotEmpty && apiKey.trim().isNotEmpty;
+  bool get isConfigured =>
+      validateHost(host) == null && apiKey.trim().isNotEmpty;
 
   /// True when a Read-Write API key is available (fetched via password login or entered manually).
   bool get canWrite => writeApiKey != null && writeApiKey!.trim().isNotEmpty;
@@ -79,12 +159,12 @@ class EmoncmsAccount {
     );
   }
 
-  Map<String, dynamic> toJson() => {
+  Map<String, dynamic> toJson({bool includeSecrets = true}) => {
         'id': id,
         'name': name,
         'host': host,
-        'apiKey': apiKey,
-        if (writeApiKey != null && writeApiKey!.trim().isNotEmpty)
+        if (includeSecrets) 'apiKey': apiKey,
+        if (includeSecrets && writeApiKey != null && writeApiKey!.trim().isNotEmpty)
           'writeApiKey': writeApiKey!.trim(),
         if (gravatarHash != null && gravatarHash!.trim().isNotEmpty)
           'gravatarHash': gravatarHash!.trim().toLowerCase(),
@@ -121,8 +201,13 @@ class EmoncmsAccount {
     );
   }
 
-  static String encodeList(List<EmoncmsAccount> accounts) =>
-      jsonEncode(accounts.map((a) => a.toJson()).toList());
+  static String encodeList(
+    List<EmoncmsAccount> accounts, {
+    bool includeSecrets = true,
+  }) =>
+      jsonEncode(
+        accounts.map((a) => a.toJson(includeSecrets: includeSecrets)).toList(),
+      );
 
   static List<EmoncmsAccount> decodeList(String raw) {
     if (raw.trim().isEmpty) return [];
@@ -143,7 +228,10 @@ class EmoncmsAccount {
     if (trimmed.isEmpty) return null;
 
     final uri = Uri.tryParse(trimmed);
-    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https') || uri.host.isEmpty) {
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
       return null;
     }
 
@@ -164,9 +252,14 @@ class EmoncmsAccount {
         ? ':${uri.port}'
         : '';
 
+    final parsedHost = '${uri.host}$portSuffix$path';
+    if (validateHost(parsedHost) != null) {
+      return null;
+    }
+
     return QrAccountConfig(
       useSsl: uri.scheme.toLowerCase() == 'https',
-      host: '${uri.host}$portSuffix$path',
+      host: parsedHost,
       apiKey: apiKey.trim(),
     );
   }
@@ -182,4 +275,6 @@ class QrAccountConfig {
   final bool useSsl;
   final String host;
   final String apiKey;
+
+  bool get isLocalHost => EmoncmsAccount.isLocalNetworkHost(host);
 }
