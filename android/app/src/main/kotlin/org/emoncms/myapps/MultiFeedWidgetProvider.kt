@@ -123,67 +123,69 @@ class MultiFeedWidgetProvider : AppWidgetProvider() {
             context: Context,
             manager: AppWidgetManager,
             appWidgetId: Int,
-        ) = synchronized(EmoncmsWidgetStore.widgetLock(appWidgetId)) {
-            val config = EmoncmsWidgetStore.loadMultiConfig(context, appWidgetId) ?: return
-            if (config.feeds.isEmpty()) return
+        ) {
+            synchronized(EmoncmsWidgetStore.widgetLock(appWidgetId)) {
+                val config = EmoncmsWidgetStore.loadMultiConfig(context, appWidgetId) ?: return@synchronized
+                if (config.feeds.isEmpty()) return@synchronized
 
-            val generation = EmoncmsWidgetStore.currentAccountGeneration(config.accountId)
-            val creds = EmoncmsWidgetStore.resolveCredentials(context, config.accountId)
-            if (creds == null) {
-                EmoncmsWidgetStore.clearWidgetsForAccount(context, config.accountId)
-                return
-            }
-
-            if (!EmoncmsWidgetStore.commitWidgetUpdateIfValid(
-                    context,
-                    config.accountId,
-                    generation,
-                ) {
-                    updateWidgetViews(context, manager, appWidgetId, config, statusOverride = "Updating…")
+                val generation = EmoncmsWidgetStore.currentAccountGeneration(config.accountId)
+                val creds = EmoncmsWidgetStore.resolveCredentials(context, config.accountId)
+                if (creds == null) {
+                    EmoncmsWidgetStore.clearWidgetsForAccount(context, config.accountId)
+                    return@synchronized
                 }
-            ) {
-                return
-            }
-            try {
-                val (baseUrl, apiKey) = creds
-                val feedIds = config.feeds.map { it.id }
-                val values = EmoncmsWidgetApi.fetchLatestValues(baseUrl, apiKey, feedIds)
-                EmoncmsWidgetStore.commitWidgetUpdateIfValid(
-                    context,
-                    config.accountId,
-                    generation,
-                ) {
-                    val latest = EmoncmsWidgetStore.loadMultiConfig(context, appWidgetId) ?: config
-                    val updatedFeeds = latest.feeds.map { f ->
-                        f.copy(value = values[f.id] ?: f.value)
+
+                if (!EmoncmsWidgetStore.commitWidgetUpdateIfValid(
+                        context,
+                        config.accountId,
+                        generation,
+                    ) {
+                        updateWidgetViews(context, manager, appWidgetId, config, statusOverride = "Updating…")
                     }
-                    val updated = latest.copy(
-                        feeds = updatedFeeds,
-                        lastUpdatedMs = System.currentTimeMillis(),
-                    )
-                    EmoncmsWidgetStore.saveMultiConfig(context, updated)
-                    updateWidgetViews(context, manager, appWidgetId, updated)
-                }
-            } catch (e: Exception) {
-                val errorLabel = EmoncmsWidgetApi.classifyError(e)
-                Log.w(TAG, "Widget $appWidgetId refresh failed: $errorLabel (${e.javaClass.simpleName})")
-                EmoncmsWidgetStore.commitWidgetUpdateIfValid(
-                    context,
-                    config.accountId,
-                    generation,
                 ) {
-                    val latest = EmoncmsWidgetStore.loadMultiConfig(context, appWidgetId) ?: config
-                    // If a concurrent refresh (e.g., in-app sync) already succeeded, do not overwrite it with an error.
-                    if (latest.lastUpdatedMs > config.lastUpdatedMs) {
-                        updateWidgetViews(context, manager, appWidgetId, latest)
-                    } else {
-                        updateWidgetViews(
-                            context,
-                            manager,
-                            appWidgetId,
-                            latest,
-                            statusOverride = "$errorLabel • ${EmoncmsWidgetStore.formatUpdatedTime(latest.lastUpdatedMs)}",
+                    return@synchronized
+                }
+                try {
+                    val (baseUrl, apiKey) = creds
+                    val feedIds = config.feeds.map { it.id }
+                    val values = EmoncmsWidgetApi.fetchLatestValues(baseUrl, apiKey, feedIds)
+                    EmoncmsWidgetStore.commitWidgetUpdateIfValid(
+                        context,
+                        config.accountId,
+                        generation,
+                    ) {
+                        val latest = EmoncmsWidgetStore.loadMultiConfig(context, appWidgetId) ?: config
+                        val updatedFeeds = latest.feeds.map { f ->
+                            f.copy(value = values[f.id] ?: f.value)
+                        }
+                        val updated = latest.copy(
+                            feeds = updatedFeeds,
+                            lastUpdatedMs = System.currentTimeMillis(),
                         )
+                        EmoncmsWidgetStore.saveMultiConfig(context, updated)
+                        updateWidgetViews(context, manager, appWidgetId, updated)
+                    }
+                } catch (e: Exception) {
+                    val errorLabel = EmoncmsWidgetApi.classifyError(e)
+                    Log.w(TAG, "Widget $appWidgetId refresh failed: $errorLabel (${e.javaClass.simpleName})")
+                    EmoncmsWidgetStore.commitWidgetUpdateIfValid(
+                        context,
+                        config.accountId,
+                        generation,
+                    ) {
+                        val latest = EmoncmsWidgetStore.loadMultiConfig(context, appWidgetId) ?: config
+                        // If a concurrent refresh (e.g., in-app sync) already succeeded, do not overwrite it with an error.
+                        if (latest.lastUpdatedMs > config.lastUpdatedMs) {
+                            updateWidgetViews(context, manager, appWidgetId, latest)
+                        } else {
+                            updateWidgetViews(
+                                context,
+                                manager,
+                                appWidgetId,
+                                latest,
+                                statusOverride = "$errorLabel • ${EmoncmsWidgetStore.formatUpdatedTime(latest.lastUpdatedMs)}",
+                            )
+                        }
                     }
                 }
             }
