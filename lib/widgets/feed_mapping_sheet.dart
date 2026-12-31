@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/emoncms_feed.dart';
 import '../services/app_state.dart';
+import '../services/credential_store.dart';
+import '../services/emoncms_api.dart';
 
 class FeedRoleSpec {
   const FeedRoleSpec({
@@ -29,6 +31,8 @@ Future<bool> showFeedMappingSheet(
   final working = Map<String, int?>.fromEntries(
     roles.map((r) => MapEntry(r.roleKey, account.feedOverrides[r.roleKey])),
   );
+  var saving = false;
+  String? saveError;
 
   final saved = await showModalBottomSheet<bool>(
     context: context,
@@ -51,13 +55,66 @@ Future<bool> showFeedMappingSheet(
                     ),
                   ),
                   FilledButton(
-                    onPressed: () => Navigator.pop(ctx, true),
-                    child: const Text('Save'),
+                    onPressed: saving
+                        ? null
+                        : () async {
+                            setModalState(() {
+                              saving = true;
+                              saveError = null;
+                            });
+                            final current = appState.activeAccount ?? account;
+                            final updated = Map<String, int>.from(current.feedOverrides);
+                            for (final entry in working.entries) {
+                              if (entry.value == null) {
+                                updated.remove(entry.key);
+                              } else {
+                                updated[entry.key] = entry.value!;
+                              }
+                            }
+                            try {
+                              await appState.saveAccount(
+                                current.copyWith(feedOverrides: updated),
+                              );
+                              if (!ctx.mounted) return;
+                              Navigator.pop(ctx, true);
+                            } on CredentialStorageException catch (e) {
+                              if (!ctx.mounted) return;
+                              setModalState(() {
+                                saving = false;
+                                saveError = e.message;
+                              });
+                            } catch (e) {
+                              if (!ctx.mounted) return;
+                              setModalState(() {
+                                saving = false;
+                                saveError =
+                                    'Could not save feed mappings: ${EmoncmsApi.sanitizeErrorMessage(e)}';
+                              });
+                            }
+                          },
+                    child: Text(saving ? 'Saving…' : 'Save'),
                   ),
                 ],
               ),
             ),
             const Divider(height: 1),
+            if (saveError != null)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Theme.of(ctx).colorScheme.errorContainer,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  saveError!,
+                  style: TextStyle(
+                    color: Theme.of(ctx).colorScheme.onErrorContainer,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
             Expanded(
               child: ListView.builder(
                 controller: scrollCtrl,
@@ -97,11 +154,13 @@ Future<bool> showFeedMappingSheet(
                           ),
                         ),
                       ],
-                      onChanged: (val) {
-                        setModalState(() {
-                          working[role.roleKey] = val;
-                        });
-                      },
+                      onChanged: saving
+                          ? null
+                          : (val) {
+                              setModalState(() {
+                                working[role.roleKey] = val;
+                              });
+                            },
                     ),
                   );
                 },
@@ -113,17 +172,5 @@ Future<bool> showFeedMappingSheet(
     ),
   );
 
-  if (saved == true) {
-    final updated = Map<String, int>.from(account.feedOverrides);
-    for (final entry in working.entries) {
-      if (entry.value == null) {
-        updated.remove(entry.key);
-      } else {
-        updated[entry.key] = entry.value!;
-      }
-    }
-    await appState.saveAccount(account.copyWith(feedOverrides: updated));
-    return true;
-  }
-  return false;
+  return saved == true;
 }

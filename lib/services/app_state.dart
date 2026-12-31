@@ -26,8 +26,11 @@ enum AppDestination {
 }
 
 class AppState extends ChangeNotifier {
-  AppState({EmoncmsApi? api, CredentialStore? credentialStore})
-      : api = api ?? EmoncmsApi(),
+  AppState({
+    EmoncmsApi? api,
+    CredentialStore? credentialStore,
+    this.isAndroidOverride,
+  })  : api = api ?? EmoncmsApi(),
         credentialStore = credentialStore ?? const PlatformSecureCredentialStore();
 
   static const _prefsAccountsKey = 'emoncms_v3_accounts';
@@ -54,6 +57,9 @@ class AppState extends ChangeNotifier {
 
   final EmoncmsApi api;
   final CredentialStore credentialStore;
+  final bool? isAndroidOverride;
+
+  bool get _isAndroid => isAndroidOverride ?? Platform.isAndroid;
 
   List<EmoncmsAccount> _accounts = [];
   String? _activeAccountId;
@@ -179,10 +185,11 @@ class AppState extends ChangeNotifier {
       await _migrateLegacyAndroidAccounts(prefs);
     }
 
-    if (Platform.isAndroid) {
+    if (_isAndroid) {
       // Scrub legacy plaintext credentials from widget preferences locally without waiting for network.
       await _migrationChannel.invokeMethod<void>('scrubLegacyWidgetCredentials').catchError((_) {});
-      // Also clean up legacy v2.x preference files for users who upgraded from earlier v3.x builds.
+      // Also clean up legacy v2.x preference files for users who upgraded from earlier v3.x builds,
+      // only after verifying secure storage contains every current account's credentials.
       if (_accounts.isNotEmpty &&
           !_credentialLoadFailed &&
           secureMigrationSucceeded &&
@@ -209,7 +216,34 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Re-reads secure storage and confirms every current account's credentials
+  /// are actually present before deleting potentially recoverable legacy Android prefs.
+  Future<bool> _hasAllCurrentAccountCredentialsInSecureStore() async {
+    if (_accounts.isEmpty || _credentialLoadFailed) return false;
+    final verified = await credentialStore.loadAll();
+    if (verified.status != CredentialLoadStatus.loaded) return false;
+    for (final account in _accounts) {
+      final stored = verified.credentials[account.id];
+      if (stored == null || stored.apiKey.trim().isEmpty) {
+        return false;
+      }
+      final expectedApiKey = account.apiKey.trim();
+      if (expectedApiKey.isNotEmpty && stored.apiKey.trim() != expectedApiKey) {
+        return false;
+      }
+      final expectedWriteKey = account.writeApiKey?.trim() ?? '';
+      if (expectedWriteKey.isNotEmpty &&
+          (stored.writeApiKey?.trim() ?? '') != expectedWriteKey) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   Future<void> _clearLegacyAndroidPrefs(SharedPreferences prefs) async {
+    if (!await _hasAllCurrentAccountCredentialsInSecureStore()) {
+      return;
+    }
     try {
       final cleared = await _migrationChannel.invokeMethod<bool>('clearLegacyAccounts');
       if (cleared == true) {
@@ -221,7 +255,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _migrateLegacyAndroidAccounts(SharedPreferences prefs) async {
-    if (!Platform.isAndroid) {
+    if (!_isAndroid) {
       await prefs.setBool(_prefsLegacyMigratedKey, true);
       return;
     }

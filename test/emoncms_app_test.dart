@@ -15,8 +15,10 @@ import 'package:emoncms_app/utils/gravatar.dart';
 import 'package:emoncms_app/widgets/account_avatar.dart';
 import 'package:emoncms_app/widgets/app_drawer.dart';
 import 'package:emoncms_app/widgets/emoncms_web_view.dart';
+import 'package:emoncms_app/widgets/feed_mapping_sheet.dart';
 import 'package:emoncms_app/widgets/full_screen_overlay.dart';
 import 'package:emoncms_app/widgets/time_series_chart.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -1454,6 +1456,149 @@ void main() {
         expect(state.activeAccount?.gravatarDisabled, isTrue);
         expect(state.activeAccount?.gravatarHash, isNull);
       }
+    });
+
+    test('legacy Android preference cleanup waits until secure storage contains every account', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const migrationChannel = MethodChannel('org.emoncms.myapps/legacy_migration');
+      var clearCalls = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(migrationChannel, (call) async {
+        if (call.method == 'clearLegacyAccounts') {
+          clearCalls++;
+          return true;
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(migrationChannel, null);
+      });
+
+      const acc1 = EmoncmsAccount(id: 'acc_1', name: 'First', host: 'emoncms.org', apiKey: '');
+      const acc2 = EmoncmsAccount(id: 'acc_2', name: 'Second', host: 'emoncms.org', apiKey: '');
+
+      // Incomplete secure store (missing acc_2) -> must NOT delete legacy prefs or mark cleaned.
+      SharedPreferences.setMockInitialValues({
+        'emoncms_v3_accounts': EmoncmsAccount.encodeList([acc1, acc2], includeSecrets: false),
+        'emoncms_v3_active_account': 'acc_1',
+        'emoncms_v3_refresh_seconds': 0,
+      });
+      final incompleteStore = InMemoryCredentialStore({
+        'acc_1': const AccountCredentials(apiKey: 'rk_1'),
+      });
+      final incompleteState = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+        credentialStore: incompleteStore,
+        isAndroidOverride: true,
+      );
+      await incompleteState.init();
+
+      expect(clearCalls, 0);
+      var prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool('emoncms_v3_legacy_cleaned'), isNot(isTrue));
+
+      // Complete secure store (both accounts present) -> deletes legacy prefs and marks cleaned.
+      final completeStore = InMemoryCredentialStore({
+        'acc_1': const AccountCredentials(apiKey: 'rk_1'),
+        'acc_2': const AccountCredentials(apiKey: 'rk_2'),
+      });
+      final completeState = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+        credentialStore: completeStore,
+        isAndroidOverride: true,
+      );
+      await completeState.init();
+
+      expect(clearCalls, 1);
+      prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool('emoncms_v3_legacy_cleaned'), isTrue);
+    });
+
+    testWidgets('showFeedMappingSheet catches CredentialStorageException and shows inline error',
+        (tester) async {
+      const account = EmoncmsAccount(
+        id: 'acc_1',
+        name: 'Home',
+        host: 'emoncms.org',
+        apiKey: 'rk_1',
+      );
+      SharedPreferences.setMockInitialValues({
+        'emoncms_v3_accounts': EmoncmsAccount.encodeList([account], includeSecrets: false),
+        'emoncms_v3_active_account': 'acc_1',
+        'emoncms_v3_refresh_seconds': 0,
+      });
+
+      final store = InMemoryCredentialStore({
+        'acc_1': const AccountCredentials(apiKey: 'rk_1'),
+      });
+      final state = AppState(
+        api: EmoncmsApi(
+          client: MockClient((req) async {
+            if (req.url.path.endsWith('/feed/list.json')) {
+              return http.Response(
+                jsonEncode([
+                  {'id': '10', 'name': 'use', 'tag': 'Home', 'unit': 'W', 'value': 450},
+                ]),
+                200,
+              );
+            }
+            return http.Response('[]', 200);
+          }),
+        ),
+        credentialStore: store,
+      );
+      await state.init();
+
+      bool? sheetResult;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => ElevatedButton(
+                onPressed: () async {
+                  sheetResult = await showFeedMappingSheet(
+                    ctx,
+                    title: 'My Electric',
+                    appState: state,
+                    roles: const [
+                      FeedRoleSpec(
+                        roleKey: 'me_power',
+                        label: 'Power Feed (Watts)',
+                        resolvedFeed: null,
+                      ),
+                    ],
+                  );
+                },
+                child: const Text('Open Picker'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Open Picker'));
+      await tester.pumpAndSettle();
+      expect(find.text('My Electric Feeds'), findsOneWidget);
+
+      // Fail secure storage writes: sheet stays open and displays the storage error inline.
+      store.failWrites = true;
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('My Electric Feeds'), findsOneWidget);
+      expect(find.textContaining('Could not save API keys to secure device storage'), findsOneWidget);
+      expect(sheetResult, isNull);
+
+      // Once storage recovers, tapping Save succeeds and closes the sheet cleanly.
+      store.failWrites = false;
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('My Electric Feeds'), findsNothing);
+      expect(sheetResult, isTrue);
     });
   });
 }
