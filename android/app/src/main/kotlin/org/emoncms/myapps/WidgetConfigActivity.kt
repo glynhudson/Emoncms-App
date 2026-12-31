@@ -214,6 +214,7 @@ class WidgetConfigActivity : Activity() {
                     progressBar.visibility = View.GONE
                     tvEmpty.visibility = View.VISIBLE
                     val safeDetail = when (e) {
+                        is WidgetApiException -> e.message ?: "Request failed"
                         is IllegalStateException -> e.message ?: "Request failed"
                         else -> "Check server address, HTTPS settings, and network connection."
                     }

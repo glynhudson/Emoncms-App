@@ -188,6 +188,8 @@ class AppState extends ChangeNotifier {
     if (_isAndroid) {
       // Scrub legacy plaintext credentials from widget preferences locally without waiting for network.
       await _migrationChannel.invokeMethod<void>('scrubLegacyWidgetCredentials').catchError((_) {});
+      // Re-bind placed widget views/PendingIntents so widgets upgraded from older releases respond to refresh taps.
+      _migrationChannel.invokeMethod<void>('rebindWidgets').catchError((_) {});
       // Also clean up legacy v2.x preference files for users who upgraded from earlier v3.x builds,
       // only after verifying secure storage contains every current account's credentials.
       if (_accounts.isNotEmpty &&
@@ -475,6 +477,7 @@ class AppState extends ChangeNotifier {
       });
       _feeds = fetched;
       _feedsError = null;
+      _syncAndroidHomeWidgetsWithFeeds(account.id, fetched);
 
       // Load optional Emoncms modules in parallel without failing feeds if a module isn't installed.
       final optional = await Future.wait([
@@ -485,7 +488,6 @@ class AppState extends ChangeNotifier {
       _apps = optional[0] as List<EmoncmsAppEntry>;
       _dashboards = optional[1] as List<EmoncmsDashboard>;
       _savedGraphs = optional[2] as List<EmoncmsSavedGraph>;
-      _refreshAndroidHomeWidgets();
       _maybeFetchGravatar(account);
     } catch (e) {
       _feedsError = EmoncmsApi.sanitizeErrorMessage(e);
@@ -527,12 +529,33 @@ class AppState extends ChangeNotifier {
   }
 
   void _refreshAndroidHomeWidgets() {
-    if (!Platform.isAndroid) return;
+    if (!_isAndroid) return;
     _migrationChannel.invokeMethod<void>('refreshWidgets').catchError((_) {});
   }
 
+  void _syncAndroidHomeWidgetsWithFeeds(String accountId, List<EmoncmsFeed> feeds) {
+    if (!_isAndroid) return;
+    final values = <String, double>{};
+    for (final feed in feeds) {
+      final v = feed.value;
+      if (v != null && v.isFinite) {
+        values[feed.id.toString()] = v;
+      }
+    }
+    if (values.isEmpty) {
+      _refreshAndroidHomeWidgets();
+      return;
+    }
+    _migrationChannel
+        .invokeMethod<void>('syncWidgetsWithFeeds', {
+          'accountId': accountId,
+          'values': values,
+        })
+        .catchError((_) {});
+  }
+
   void _clearAndroidWidgetsForAccount(String accountId) {
-    if (!Platform.isAndroid) return;
+    if (!_isAndroid) return;
     _migrationChannel
         .invokeMethod<void>('clearWidgetsForAccount', {'accountId': accountId})
         .catchError((_) {});

@@ -1,6 +1,7 @@
 package org.emoncms.myapps
 
 import android.appwidget.AppWidgetManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import org.json.JSONArray
@@ -8,6 +9,13 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 data class WidgetAccount(
@@ -69,6 +77,56 @@ object EmoncmsWidgetStore {
 
     private val stateLock = Any()
     private val accountGenerations = mutableMapOf<String, Long>()
+    private val widgetLocks = ConcurrentHashMap<Int, Any>()
+
+    val refreshExecutor: ExecutorService = Executors.newFixedThreadPool(3)
+    private val broadcastFinisher: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
+
+    fun widgetLock(appWidgetId: Int): Any {
+        widgetLocks[appWidgetId]?.let { return it }
+        val candidate = Any()
+        return widgetLocks.putIfAbsent(appWidgetId, candidate) ?: candidate
+    }
+
+    /**
+     * Runs [tasks] in parallel on [refreshExecutor] and finishes [pendingResult]
+     * as soon as all tasks complete (or after [timeoutSeconds], whichever comes first),
+     * without blocking any worker thread in [refreshExecutor].
+     */
+    fun runWithPendingResult(
+        pendingResult: BroadcastReceiver.PendingResult,
+        tasks: List<() -> Unit>,
+        timeoutSeconds: Long = 9L,
+    ) {
+        if (tasks.isEmpty()) {
+            pendingResult.finish()
+            return
+        }
+        val finished = AtomicBoolean(false)
+        val finishOnce = {
+            if (finished.compareAndSet(false, true)) {
+                pendingResult.finish()
+            }
+        }
+        val remaining = AtomicInteger(tasks.size)
+        val timeoutTask = broadcastFinisher.schedule(
+            { finishOnce() },
+            timeoutSeconds,
+            TimeUnit.SECONDS,
+        )
+        for (task in tasks) {
+            refreshExecutor.execute {
+                try {
+                    task()
+                } finally {
+                    if (remaining.decrementAndGet() == 0) {
+                        timeoutTask.cancel(false)
+                        finishOnce()
+                    }
+                }
+            }
+        }
+    }
 
     fun currentAccountGeneration(accountId: String): Long =
         synchronized(stateLock) { accountGenerations[accountId] ?: 0L }
@@ -225,6 +283,115 @@ object EmoncmsWidgetStore {
         }
     }
 
+    /**
+     * Immediately applies live feed values already fetched by the Flutter app to all
+     * home screen widgets bound to [accountId], updating timestamps, re-binding refresh
+     * PendingIntents, and clearing any stale Offline status without an extra HTTP round-trip.
+     */
+    fun applyLiveValuesForAccount(
+        context: Context,
+        accountId: String,
+        feedValues: Map<Int, Double>,
+    ) = synchronized(stateLock) {
+        if (accountId.isBlank() || feedValues.isEmpty()) return@synchronized
+        if (resolveCredentials(context, accountId) == null) return@synchronized
+
+        val manager = AppWidgetManager.getInstance(context)
+        val now = System.currentTimeMillis()
+
+        val singleIds = manager.getAppWidgetIds(
+            ComponentName(context, SingleFeedWidgetProvider::class.java)
+        )
+        for (id in singleIds) {
+            val existing = loadSingleConfig(context, id) ?: continue
+            if (existing.accountId != accountId) continue
+            val newVal = feedValues[existing.feedId] ?: continue
+            if (!newVal.isFinite()) continue
+            val updated = existing.copy(
+                lastValue = newVal,
+                lastUpdatedMs = now,
+            )
+            saveSingleConfig(context, updated)
+            SingleFeedWidgetProvider.updateWidgetViews(context, manager, id, updated)
+        }
+
+        val multiIds = manager.getAppWidgetIds(
+            ComponentName(context, MultiFeedWidgetProvider::class.java)
+        )
+        for (id in multiIds) {
+            val existing = loadMultiConfig(context, id) ?: continue
+            if (existing.accountId != accountId) continue
+            var anyMatched = false
+            val updatedFeeds = existing.feeds.map { feed ->
+                val newVal = feedValues[feed.id]
+                if (newVal != null && newVal.isFinite()) {
+                    anyMatched = true
+                    feed.copy(value = newVal)
+                } else {
+                    feed
+                }
+            }
+            if (!anyMatched) continue
+            val updated = existing.copy(
+                feeds = updatedFeeds,
+                lastUpdatedMs = now,
+            )
+            saveMultiConfig(context, updated)
+            MultiFeedWidgetProvider.updateWidgetViews(context, manager, id, updated)
+        }
+    }
+
+    /**
+     * Re-binds RemoteViews and refresh PendingIntents for all placed widgets using stored
+     * state so widgets upgraded from older app versions immediately get working refresh taps.
+     */
+    fun rebindAllWidgets(context: Context) = synchronized(stateLock) {
+        val manager = AppWidgetManager.getInstance(context)
+
+        val singleIds = manager.getAppWidgetIds(
+            ComponentName(context, SingleFeedWidgetProvider::class.java)
+        )
+        for (id in singleIds) {
+            val existing = loadSingleConfig(context, id) ?: continue
+            if (resolveCredentials(context, existing.accountId) == null) {
+                val cleared = existing.copy(lastValue = null, lastUpdatedMs = 0L)
+                saveSingleConfig(context, cleared)
+                SingleFeedWidgetProvider.updateWidgetViews(
+                    context,
+                    manager,
+                    id,
+                    cleared,
+                    statusOverride = "Account removed",
+                )
+            } else {
+                SingleFeedWidgetProvider.updateWidgetViews(context, manager, id, existing)
+            }
+        }
+
+        val multiIds = manager.getAppWidgetIds(
+            ComponentName(context, MultiFeedWidgetProvider::class.java)
+        )
+        for (id in multiIds) {
+            val existing = loadMultiConfig(context, id) ?: continue
+            if (resolveCredentials(context, existing.accountId) == null) {
+                val cleared = existing.copy(
+                    feeds = existing.feeds.map { it.copy(value = null) },
+                    lastUpdatedMs = 0L,
+                )
+                saveMultiConfig(context, cleared)
+                MultiFeedWidgetProvider.updateWidgetViews(
+                    context,
+                    manager,
+                    id,
+                    cleared,
+                    statusOverride = "Account removed",
+                )
+            } else {
+                MultiFeedWidgetProvider.updateWidgetViews(context, manager, id, existing)
+            }
+        }
+    }
+
     fun saveSingleConfig(context: Context, config: SingleFeedWidgetConfig) {
         val obj = JSONObject().apply {
             put("accountId", config.accountId)
@@ -271,6 +438,7 @@ object EmoncmsWidgetStore {
     }
 
     fun deleteSingleConfig(context: Context, appWidgetId: Int) {
+        widgetLocks.remove(appWidgetId)
         context.getSharedPreferences(WIDGET_PREFS, Context.MODE_PRIVATE)
             .edit()
             .remove("single_$appWidgetId")
@@ -343,6 +511,7 @@ object EmoncmsWidgetStore {
     }
 
     fun deleteMultiConfig(context: Context, appWidgetId: Int) {
+        widgetLocks.remove(appWidgetId)
         context.getSharedPreferences(WIDGET_PREFS, Context.MODE_PRIVATE)
             .edit()
             .remove("multi_$appWidgetId")
