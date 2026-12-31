@@ -1,0 +1,246 @@
+name: Publish to Google Play
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      track:
+        description: 'Google Play testing track (beta = Open Beta)'
+        type: choice
+        required: true
+        default: 'beta'
+        options:
+          - beta
+          - internal
+          - alpha
+          - production
+      release_status:
+        description: 'Release status (use draft if the track requires manual confirmation)'
+        type: choice
+        required: true
+        default: 'completed'
+        options:
+          - completed
+          - draft
+      upload_metadata:
+        description: 'Upload full store listing, descriptions, feature graphic & 8 screenshots'
+        type: boolean
+        required: true
+        default: true
+      validate_only:
+        description: 'Dry run (validate bundle & metadata with Google Play without publishing)'
+        type: boolean
+        required: true
+        default: false
+      changes_not_sent_for_review:
+        description: 'Set true only if Managed Publishing requires manual review submission'
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: google-play-publish
+  cancel-in-progress: false
+
+jobs:
+  publish-play-store:
+    name: Build Signed AAB & Publish to Google Play (${{ inputs.track || 'beta' }})
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Resolve publish settings
+        id: resolve_settings
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TRACK: ${{ inputs.track }}
+          INPUT_RELEASE_STATUS: ${{ inputs.release_status }}
+          INPUT_UPLOAD_METADATA: ${{ inputs.upload_metadata }}
+          INPUT_VALIDATE_ONLY: ${{ inputs.validate_only }}
+          INPUT_CHANGES_NOT_SENT_FOR_REVIEW: ${{ inputs.changes_not_sent_for_review }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            if ! [[ "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]; then
+              echo "::error::Invalid release tag format: $REF_NAME"
+              exit 1
+            fi
+            TRACK="beta"
+            RELEASE_STATUS="completed"
+            UPLOAD_METADATA="true"
+            VALIDATE_ONLY="false"
+            CHANGES_NOT_SENT_FOR_REVIEW="false"
+          else
+            TRACK="${INPUT_TRACK:-beta}"
+            RELEASE_STATUS="${INPUT_RELEASE_STATUS:-completed}"
+            UPLOAD_METADATA="${INPUT_UPLOAD_METADATA:-true}"
+            VALIDATE_ONLY="${INPUT_VALIDATE_ONLY:-false}"
+            CHANGES_NOT_SENT_FOR_REVIEW="${INPUT_CHANGES_NOT_SENT_FOR_REVIEW:-false}"
+          fi
+          {
+            echo "track=$TRACK"
+            echo "release_status=$RELEASE_STATUS"
+            echo "upload_metadata=$UPLOAD_METADATA"
+            echo "validate_only=$VALIDATE_ONLY"
+            echo "changes_not_sent_for_review=$CHANGES_NOT_SENT_FOR_REVIEW"
+          } >> "$GITHUB_OUTPUT"
+          echo "Publishing org.openenergymonitor.emoncms -> track=$TRACK status=$RELEASE_STATUS upload_metadata=$UPLOAD_METADATA validate_only=$VALIDATE_ONLY"
+
+      - name: Verify required GitHub Secrets are configured
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          MISSING=""
+          for VAR in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD GOOGLE_PLAY_SERVICE_ACCOUNT_JSON; do
+            if [ -z "${!VAR}" ]; then
+              MISSING="$MISSING $VAR"
+            fi
+          done
+          if [ -n "$MISSING" ]; then
+            echo "::error::Missing required GitHub Secrets:$MISSING"
+            echo "Add these secrets under Settings -> Secrets and variables -> Actions before publishing to Google Play."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Set up Ruby & Fastlane
+        uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1
+        with:
+          ruby-version: '3.3'
+          working-directory: android
+          bundler-cache: true
+
+      - name: Install Flutter dependencies
+        run: flutter pub get
+
+      - name: Analyze & Run Tests
+        run: |
+          flutter analyze
+          flutter test
+
+      - name: Decode Android Release Keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          umask 077
+          KEYSTORE_FILE="${RUNNER_TEMP}/release-keystore.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE"
+          echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+
+      - name: Build Release-Signed Android App Bundle (AAB)
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: flutter build appbundle --release
+
+      - name: Verify AAB release signature
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          AAB_PATH="build/app/outputs/bundle/release/app-release.aab"
+
+          EXPECTED_SHA256=$(keytool -list -v \
+            -keystore "$ANDROID_KEYSTORE_PATH" \
+            -alias "$ANDROID_KEY_ALIAS" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            | awk -F'SHA256:[[:space:]]*' '/^[[:space:]]*SHA256:/ {gsub(/[^0-9a-fA-F]/, "", $2); print tolower($2); exit}')
+          if [ ${#EXPECTED_SHA256} -ne 64 ]; then
+            echo "::error::Failed to read expected SHA-256 certificate fingerprint from release keystore."
+            exit 1
+          fi
+
+          jarsigner -verify -strict \
+            -keystore "$ANDROID_KEYSTORE_PATH" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            "$AAB_PATH"
+          AAB_CERT_INFO=$(keytool -printcert -jarfile "$AAB_PATH")
+          if echo "$AAB_CERT_INFO" | grep -qiE "Not a signed jar file|CN=Android Debug"; then
+            echo "::error::The built AAB is unsigned or signed with the Android Debug certificate. Check your ANDROID_KEYSTORE_* secrets."
+            exit 1
+          fi
+          AAB_SHA256=$(echo "$AAB_CERT_INFO" | awk -F'SHA256:[[:space:]]*' '/^[[:space:]]*SHA256:/ {gsub(/[^0-9a-fA-F]/, "", $2); print tolower($2); exit}')
+          if [ -z "$AAB_SHA256" ] || [ "$AAB_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::$AAB_PATH signing certificate SHA-256 ($AAB_SHA256) does not match release keystore ($EXPECTED_SHA256)."
+            exit 1
+          fi
+          echo "Verified AAB signature matches release keystore SHA-256 ($EXPECTED_SHA256)."
+
+      - name: Stage Play Store Feature Graphic & 8 Phone Screenshots
+        if: steps.resolve_settings.outputs.upload_metadata == 'true'
+        run: |
+          for LOCALE in en-GB en-US; do
+            IMG_DIR="fastlane/metadata/android/${LOCALE}/images"
+            SHOT_DIR="${IMG_DIR}/phoneScreenshots"
+            mkdir -p "$SHOT_DIR"
+            cp "docs/play_store/feature_graphic_1024x500.png" "${IMG_DIR}/featureGraphic.png"
+            # Google Play allows up to 8 phone screenshots per locale (ordered by filename)
+            cp "docs/play_store/framed/01_my_electric_flow.png" "${SHOT_DIR}/01_my_electric_flow.png"
+            cp "docs/play_store/framed/02_my_heatpump.png" "${SHOT_DIR}/02_my_heatpump.png"
+            cp "docs/play_store/framed/03_multi_feed_graph.png" "${SHOT_DIR}/03_multi_feed_graph.png"
+            cp "docs/play_store/framed/08_home_screen_widgets.png" "${SHOT_DIR}/04_home_screen_widgets.png"
+            cp "docs/play_store/framed/07_navigation_drawer.png" "${SHOT_DIR}/05_navigation_drawer.png"
+            cp "docs/play_store/framed/09_multi_accounts.png" "${SHOT_DIR}/06_multi_accounts.png"
+            cp "docs/play_store/framed/05_saved_graphs.png" "${SHOT_DIR}/07_saved_graphs.png"
+            cp "docs/play_store/framed/06_all_apps.png" "${SHOT_DIR}/08_all_apps.png"
+          done
+          echo "Staged feature graphic and 8 framed phone screenshots for en-GB and en-US."
+
+      - name: Publish to Google Play (${{ steps.resolve_settings.outputs.track }})
+        working-directory: android
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          INPUT_TRACK: ${{ steps.resolve_settings.outputs.track }}
+          INPUT_RELEASE_STATUS: ${{ steps.resolve_settings.outputs.release_status }}
+          INPUT_UPLOAD_METADATA: ${{ steps.resolve_settings.outputs.upload_metadata }}
+          INPUT_VALIDATE_ONLY: ${{ steps.resolve_settings.outputs.validate_only }}
+          INPUT_CHANGES_NOT_SENT_FOR_REVIEW: ${{ steps.resolve_settings.outputs.changes_not_sent_for_review }}
+        run: |
+          umask 077
+          SA_FILE="${RUNNER_TEMP}/google-play-service-account.json"
+          printf '%s' "$GOOGLE_PLAY_SERVICE_ACCOUNT_JSON" > "$SA_FILE"
+          export GOOGLE_PLAY_JSON_KEY_FILE="$SA_FILE"
+          bundle exec fastlane android publish_play_store \
+            track:"$INPUT_TRACK" \
+            release_status:"$INPUT_RELEASE_STATUS" \
+            upload_metadata:"$INPUT_UPLOAD_METADATA" \
+            validate_only:"$INPUT_VALIDATE_ONLY" \
+            changes_not_sent_for_review:"$INPUT_CHANGES_NOT_SENT_FOR_REVIEW"
+
+      - name: Clean up temporary credentials
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/release-keystore.jks"
+          rm -f "${RUNNER_TEMP}/google-play-service-account.json"
+
+      - name: Upload Signed Android App Bundle Artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: emoncms-app-play-store-${{ steps.resolve_settings.outputs.track }}-aab
+          path: build/app/outputs/bundle/release/app-release.aab
+          retention-days: 30

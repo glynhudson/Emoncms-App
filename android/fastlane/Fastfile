@@ -1,0 +1,30 @@
+default_platform(:android)
+
+platform :android do
+  desc "Upload release-signed AAB and Play Store listing metadata/screenshots to Google Play"
+  lane :publish_play_store do |options|
+    track = options[:track] || "beta"
+    release_status = options[:release_status] || "completed"
+    upload_metadata = options[:upload_metadata].to_s != "false"
+    validate_only = options[:validate_only].to_s == "true"
+    changes_not_sent_for_review = options[:changes_not_sent_for_review].to_s == "true"
+
+    upload_to_play_store(
+      package_name: "org.openenergymonitor.emoncms",
+      json_key: ENV["GOOGLE_PLAY_JSON_KEY_FILE"],
+      track: track,
+      release_status: release_status,
+      aab: File.expand_path("../../build/app/outputs/bundle/release/app-release.aab", __dir__),
+      metadata_path: File.expand_path("../../fastlane/metadata/android", __dir__),
+      skip_upload_apk: true,
+      skip_upload_aab: false,
+      skip_upload_changelogs: false,
+      skip_upload_metadata: !upload_metadata,
+      skip_upload_images: !upload_metadata,
+      skip_upload_screenshots: !upload_metadata,
+      validate_only: validate_only,
+      changes_not_sent_for_review: changes_not_sent_for_review,
+      timeout: 300
+    )
+  end
+end

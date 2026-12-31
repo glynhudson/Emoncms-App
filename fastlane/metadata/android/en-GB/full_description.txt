@@ -1,0 +1,12 @@
+Monitor your home energy, solar PV, battery storage, EV charging, and heatpump performance in real time with the official OpenEnergyMonitor Emoncms App.
+
+Connect to emoncms.org or your own local emonPi / emonBase server, and switch effortlessly between multiple Emoncms accounts.
+
+KEY FEATURES
+• Live Emoncms Apps & Dashboards — Open MyElectricFlow, MyHeatpump, MyElectric, and any custom Emoncms App or Dashboard cleanly inside the app.
+• Native Multi-Feed Graphing — Browse all feeds in your account, plot multiple feeds together with interactive zoom and timeframes, and create, rename, or delete Saved Graphs.
+• Android Home Screen Widgets — Pin live Single-Feed tiles (2×1) or Multi-Feed Summary cards (4×2, up to 6 feeds) directly to your Android home screen with tap-to-refresh.
+• Multiple Accounts & Instant Switching — Add multiple emoncms.org and local emonPi accounts, sign in with username & password, API key, or QR code, and switch accounts straight from the navigation drawer (with Gravatar support).
+• Full Screen Kiosk Mode — Distraction-free full screen display with automatic Keep Screen On for wall-mounted tablets and phones (swipe down from top to exit).
+
+Open source & built for the OpenEnergyMonitor community.

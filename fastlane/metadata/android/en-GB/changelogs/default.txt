@@ -1,0 +1,7 @@
+Emoncms App Open Beta (v3.5.0):
+• Live Emoncms Apps (MyElectricFlow, MyHeatpump & more) and Dashboards
+• Customizable menu order — top item opens automatically at startup
+• Native multi-feed graphing with optional feed tags & Saved Graphs CRUD
+• Android Home Screen Widgets (Single Feed & 6-Feed Summary)
+• Multiple accounts with Gravatar avatars & hardware-backed Keystore security
+• Full Screen mode with Keep Screen On (swipe down from top to exit)

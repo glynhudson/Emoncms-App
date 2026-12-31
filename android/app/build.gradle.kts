@@ -48,8 +48,8 @@ android {
     }
 
     defaultConfig {
-        // Keep the existing Google Play Store applicationId for seamless upgrades.
-        applicationId = "org.emoncms.myapps"
+        // Package name for the OpenEnergyMonitor Google Play Store listing.
+        applicationId = "org.openenergymonitor.emoncms"
         minSdk = 23
         targetSdk = 36
         versionCode = flutter.versionCode
