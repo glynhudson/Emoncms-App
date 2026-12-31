@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -75,6 +76,7 @@ class AppState extends ChangeNotifier {
   AppDestination _destination = defaultAppsDashboardsOrder.first;
   final List<AppDestination> _navigationHistory = [];
   final Set<String> _gravatarCheckedAccounts = {};
+  Future<void> _accountMutationTail = Future<void>.value();
   static const _maxNavigationHistory = 50;
   bool _initialized = false;
 
@@ -289,21 +291,28 @@ class AppState extends ChangeNotifier {
     return true;
   }
 
-  Future<void> selectAccount(String id) async {
-    if (_activeAccountId == id) return;
-    _activeAccountId = id;
-    _feeds = [];
-    _apps = [];
-    _dashboards = [];
-    _savedGraphs = [];
-    _feedsError = null;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_prefsActiveAccountKey, id);
-    notifyListeners();
-    await refreshFeeds();
+  /// Serializes snapshot creation, account list/active-ID mutation, credential
+  /// persistence, and in-memory publication so concurrent saves, deletions,
+  /// account switches, and background Gravatar lookups cannot interleave or
+  /// persist stale snapshots.
+  Future<T> _enqueueAccountMutation<T>(Future<T> Function() action) {
+    final previous = _accountMutationTail;
+    final completer = Completer<void>();
+    _accountMutationTail = completer.future;
+
+    Future<T> run() async {
+      await previous;
+      try {
+        return await action();
+      } finally {
+        completer.complete();
+      }
+    }
+
+    return run();
   }
 
-  Future<void> saveAccount(EmoncmsAccount account) async {
+  Future<bool> _commitAccountLocked(EmoncmsAccount account) async {
     final nextAccounts = List<EmoncmsAccount>.from(_accounts);
     final idx = nextAccounts.indexWhere((a) => a.id == account.id);
     if (idx >= 0) {
@@ -324,51 +333,85 @@ class AppState extends ChangeNotifier {
     }
     _refreshAndroidHomeWidgets();
     notifyListeners();
-
-    if (activeAccount?.id == account.id && account.isConfigured) {
-      await refreshFeeds();
-    }
+    return activeAccount?.id == account.id && account.isConfigured;
   }
 
-  Future<void> updateFeedOverride(String roleKey, int? feedId) async {
-    final current = activeAccount;
-    if (current == null) return;
-    final updated = Map<String, int>.from(current.feedOverrides);
-    if (feedId == null || feedId <= 0) {
-      updated.remove(roleKey);
-    } else {
-      updated[roleKey] = feedId;
-    }
-    await saveAccount(current.copyWith(feedOverrides: updated));
-  }
-
-  Future<void> deleteAccount(String id) async {
-    final nextAccounts = _accounts.where((a) => a.id != id).toList();
-    final removingActive = _activeAccountId == id;
-    final nextActiveId = removingActive
-        ? (nextAccounts.isNotEmpty ? nextAccounts.first.id : null)
-        : _activeAccountId;
-
-    await _persistAccounts(
-      accountsOverride: nextAccounts,
-      activeAccountIdOverride: nextActiveId,
-      clearActiveAccountId: nextActiveId == null,
-    );
-
-    _accounts = nextAccounts;
-    _activeAccountId = nextActiveId;
-    _gravatarCheckedAccounts.remove(id);
-    if (removingActive) {
+  Future<void> selectAccount(String id) async {
+    final switched = await _enqueueAccountMutation<bool>(() async {
+      if (_activeAccountId == id) return false;
+      if (!_accounts.any((a) => a.id == id)) return false;
+      _activeAccountId = id;
       _feeds = [];
       _apps = [];
       _dashboards = [];
       _savedGraphs = [];
       _feedsError = null;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefsActiveAccountKey, id);
+      notifyListeners();
+      return true;
+    });
+    if (switched) {
+      await refreshFeeds();
     }
-    _clearAndroidWidgetsForAccount(id);
-    _clearWebViewData();
-    notifyListeners();
-    if (activeAccount != null && activeAccount!.isConfigured) {
+  }
+
+  Future<void> saveAccount(EmoncmsAccount account) async {
+    final shouldRefresh = await _enqueueAccountMutation<bool>(
+      () => _commitAccountLocked(account),
+    );
+    if (shouldRefresh) {
+      await refreshFeeds();
+    }
+  }
+
+  Future<void> updateFeedOverride(String roleKey, int? feedId) async {
+    final shouldRefresh = await _enqueueAccountMutation<bool>(() async {
+      final current = activeAccount;
+      if (current == null) return false;
+      final updated = Map<String, int>.from(current.feedOverrides);
+      if (feedId == null || feedId <= 0) {
+        updated.remove(roleKey);
+      } else {
+        updated[roleKey] = feedId;
+      }
+      return _commitAccountLocked(current.copyWith(feedOverrides: updated));
+    });
+    if (shouldRefresh) {
+      await refreshFeeds();
+    }
+  }
+
+  Future<void> deleteAccount(String id) async {
+    final shouldRefresh = await _enqueueAccountMutation<bool>(() async {
+      final nextAccounts = _accounts.where((a) => a.id != id).toList();
+      final removingActive = _activeAccountId == id;
+      final nextActiveId = removingActive
+          ? (nextAccounts.isNotEmpty ? nextAccounts.first.id : null)
+          : _activeAccountId;
+
+      await _persistAccounts(
+        accountsOverride: nextAccounts,
+        activeAccountIdOverride: nextActiveId,
+        clearActiveAccountId: nextActiveId == null,
+      );
+
+      _accounts = nextAccounts;
+      _activeAccountId = nextActiveId;
+      _gravatarCheckedAccounts.remove(id);
+      if (removingActive) {
+        _feeds = [];
+        _apps = [];
+        _dashboards = [];
+        _savedGraphs = [];
+        _feedsError = null;
+      }
+      _clearAndroidWidgetsForAccount(id);
+      _clearWebViewData();
+      notifyListeners();
+      return activeAccount != null && activeAccount!.isConfigured;
+    });
+    if (shouldRefresh) {
       await refreshFeeds();
     }
   }
@@ -427,16 +470,25 @@ class AppState extends ChangeNotifier {
     }
     _gravatarCheckedAccounts.add(account.id);
     api.fetchGravatarHash(account).then((hash) async {
-      if (hash == null || hash.isEmpty || _credentialLoadFailed) return;
-      final idx = _accounts.indexWhere((a) => a.id == account.id);
-      if (idx < 0 || _accounts[idx].gravatarDisabled || _accounts[idx].gravatarHash == hash) {
-        return;
-      }
-      final nextAccounts = List<EmoncmsAccount>.from(_accounts);
-      nextAccounts[idx] = nextAccounts[idx].copyWith(gravatarHash: hash);
-      await _persistAccounts(accountsOverride: nextAccounts);
-      _accounts = nextAccounts;
-      notifyListeners();
+      if (hash == null || hash.isEmpty) return;
+      await _enqueueAccountMutation<void>(() async {
+        if (_credentialLoadFailed || !_gravatarEnabled) return;
+        final idx = _accounts.indexWhere((a) => a.id == account.id);
+        if (idx < 0) return;
+        final current = _accounts[idx];
+        // Skip if account was edited, opted out of Gravatar, or already has a Gravatar hash.
+        if (current.gravatarDisabled ||
+            current.gravatarHash != null ||
+            current.host != account.host ||
+            current.apiKey != account.apiKey) {
+          return;
+        }
+        final nextAccounts = List<EmoncmsAccount>.from(_accounts);
+        nextAccounts[idx] = current.copyWith(gravatarHash: hash);
+        await _persistAccounts(accountsOverride: nextAccounts);
+        _accounts = nextAccounts;
+        notifyListeners();
+      });
     }).catchError((_) {});
   }
 

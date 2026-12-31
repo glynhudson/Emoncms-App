@@ -71,11 +71,13 @@ abstract class CredentialStore {
 /// Platform implementation backed by Android Keystore (AES-256-GCM) and iOS Keychain
 /// over a native MethodChannel with zero external plugin dependencies.
 class PlatformSecureCredentialStore implements CredentialStore {
-  const PlatformSecureCredentialStore();
+  const PlatformSecureCredentialStore({this.isMobilePlatformOverride});
 
   static const _channel = MethodChannel('org.emoncms.myapps/secure_storage');
+  final bool? isMobilePlatformOverride;
 
-  bool get _isMobilePlatform => Platform.isAndroid || Platform.isIOS;
+  bool get _isMobilePlatform =>
+      isMobilePlatformOverride ?? (Platform.isAndroid || Platform.isIOS);
 
   @override
   Future<CredentialLoadResult> loadAll() async {
@@ -103,9 +105,8 @@ class PlatformSecureCredentialStore implements CredentialStore {
         status: CredentialLoadStatus.loaded,
         credentials: result,
       );
-    } on MissingPluginException {
-      return const CredentialLoadResult(status: CredentialLoadStatus.unsupported);
     } catch (e) {
+      // On Android/iOS, a missing or failing native handler must fail closed.
       return CredentialLoadResult(
         status: CredentialLoadStatus.failed,
         error: e.toString(),
@@ -127,9 +128,8 @@ class PlatformSecureCredentialStore implements CredentialStore {
         'credentials': payload,
       });
       return ok == true ? CredentialSaveStatus.saved : CredentialSaveStatus.failed;
-    } on MissingPluginException {
-      return CredentialSaveStatus.unsupported;
     } catch (_) {
+      // On Android/iOS, never fall back to plaintext SharedPreferences on handler errors.
       return CredentialSaveStatus.failed;
     }
   }
@@ -142,8 +142,6 @@ class PlatformSecureCredentialStore implements CredentialStore {
         'accountId': accountId,
       });
       return ok == true ? CredentialSaveStatus.saved : CredentialSaveStatus.failed;
-    } on MissingPluginException {
-      return CredentialSaveStatus.unsupported;
     } catch (_) {
       return CredentialSaveStatus.failed;
     }

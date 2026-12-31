@@ -1288,5 +1288,188 @@ void main() {
       );
       expect(cancelled, isTrue);
     });
+
+    test('PlatformSecureCredentialStore fails closed on MissingPluginException on mobile platforms',
+        () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const mobileStore = PlatformSecureCredentialStore(isMobilePlatformOverride: true);
+      const desktopStore = PlatformSecureCredentialStore(isMobilePlatformOverride: false);
+
+      expect((await desktopStore.loadAll()).status, CredentialLoadStatus.unsupported);
+      expect(
+        await desktopStore.saveAll({'acc_1': const AccountCredentials(apiKey: 'rk')}),
+        CredentialSaveStatus.unsupported,
+      );
+
+      expect((await mobileStore.loadAll()).status, CredentialLoadStatus.failed);
+      expect(
+        await mobileStore.saveAll({'acc_1': const AccountCredentials(apiKey: 'rk')}),
+        CredentialSaveStatus.failed,
+      );
+      expect(await mobileStore.deleteAccount('acc_1'), CredentialSaveStatus.failed);
+
+      SharedPreferences.setMockInitialValues({'emoncms_v3_refresh_seconds': 0});
+      final state = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+        credentialStore: mobileStore,
+      );
+      await state.init();
+      expect(state.credentialLoadFailed, isTrue);
+
+      await expectLater(
+        state.saveAccount(
+          const EmoncmsAccount(
+            id: 'acc_1',
+            name: 'Mobile Fail Closed',
+            host: 'emoncms.org',
+            apiKey: 'must_not_leak_plaintext',
+          ),
+        ),
+        throwsA(isA<CredentialStorageException>()),
+      );
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('emoncms_v3_accounts') ?? '', isNot(contains('must_not_leak_plaintext')));
+    });
+
+    test('Gravatar completion during in-flight deleteAccount or opt-out edit cannot resurrect or clobber state',
+        () async {
+      const account = EmoncmsAccount(
+        id: 'acc_race',
+        name: 'Race Test',
+        host: 'emoncms.org',
+        apiKey: 'race_read_key',
+        writeApiKey: 'race_write_key',
+      );
+
+      // Scenario A: Gravatar resolves while deleteAccount is paused awaiting secure persistence.
+      {
+        SharedPreferences.setMockInitialValues({
+          'emoncms_v3_accounts': EmoncmsAccount.encodeList([account], includeSecrets: false),
+          'emoncms_v3_active_account': 'acc_race',
+          'emoncms_v3_refresh_seconds': 0,
+        });
+
+        final gravatarRequestStarted = Completer<void>();
+        final gravatarResponseGate = Completer<http.Response>();
+        final client = MockClient((req) async {
+          if (req.url.path.endsWith('/user/get.json')) {
+            if (!gravatarRequestStarted.isCompleted) gravatarRequestStarted.complete();
+            return gravatarResponseGate.future;
+          }
+          return http.Response('[]', 200);
+        });
+
+        final store = _GatedCredentialStore({
+          'acc_race': const AccountCredentials(
+            apiKey: 'race_read_key',
+            writeApiKey: 'race_write_key',
+          ),
+        });
+        final state = AppState(api: EmoncmsApi(client: client), credentialStore: store);
+        await state.init();
+        await gravatarRequestStarted.future;
+
+        // Pause deleteAccount inside saveAll while _accounts still holds acc_race.
+        final saveStarted = Completer<void>();
+        final saveGate = Completer<void>();
+        store.onNextSave = () async {
+          if (!saveStarted.isCompleted) saveStarted.complete();
+          await saveGate.future;
+        };
+
+        final deleteFuture = state.deleteAccount('acc_race');
+        await saveStarted.future;
+
+        // Resolve Gravatar lookup mid-delete so it attempts to commit while delete is in flight.
+        gravatarResponseGate.complete(
+          http.Response(jsonEncode({'gravatar': 'MyEmailAddress@example.com'}), 200),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        // Release delete persistence and allow any queued Gravatar callback to drain.
+        saveGate.complete();
+        await deleteFuture;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        expect(state.accounts, isEmpty);
+        expect(store.snapshot, isEmpty);
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getString('emoncms_v3_accounts'), '[]');
+      }
+
+      // Scenario B: Gravatar resolves while saveAccount is persisting an explicit opt-out & rename.
+      {
+        SharedPreferences.setMockInitialValues({
+          'emoncms_v3_accounts': EmoncmsAccount.encodeList([account], includeSecrets: false),
+          'emoncms_v3_active_account': 'acc_race',
+          'emoncms_v3_refresh_seconds': 0,
+        });
+
+        final gravatarRequestStarted = Completer<void>();
+        final gravatarResponseGate = Completer<http.Response>();
+        final client = MockClient((req) async {
+          if (req.url.path.endsWith('/user/get.json')) {
+            if (!gravatarRequestStarted.isCompleted) gravatarRequestStarted.complete();
+            return gravatarResponseGate.future;
+          }
+          return http.Response('[]', 200);
+        });
+
+        final store = _GatedCredentialStore({
+          'acc_race': const AccountCredentials(
+            apiKey: 'race_read_key',
+            writeApiKey: 'race_write_key',
+          ),
+        });
+        final state = AppState(api: EmoncmsApi(client: client), credentialStore: store);
+        await state.init();
+        await gravatarRequestStarted.future;
+
+        final saveStarted = Completer<void>();
+        final saveGate = Completer<void>();
+        store.onNextSave = () async {
+          if (!saveStarted.isCompleted) saveStarted.complete();
+          await saveGate.future;
+        };
+
+        final editFuture = state.saveAccount(
+          account.copyWith(
+            name: 'Renamed Opt-Out',
+            clearGravatarHash: true,
+            gravatarDisabled: true,
+          ),
+        );
+        await saveStarted.future;
+
+        gravatarResponseGate.complete(
+          http.Response(jsonEncode({'gravatar': 'MyEmailAddress@example.com'}), 200),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        saveGate.complete();
+        await editFuture;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        expect(state.activeAccount?.name, 'Renamed Opt-Out');
+        expect(state.activeAccount?.gravatarDisabled, isTrue);
+        expect(state.activeAccount?.gravatarHash, isNull);
+      }
+    });
   });
+}
+
+class _GatedCredentialStore extends InMemoryCredentialStore {
+  _GatedCredentialStore([super.initial]);
+
+  Future<void> Function()? onNextSave;
+
+  @override
+  Future<CredentialSaveStatus> saveAll(Map<String, AccountCredentials> credentials) async {
+    final hook = onNextSave;
+    onNextSave = null;
+    if (hook != null) {
+      await hook();
+    }
+    return super.saveAll(credentials);
+  }
 }
