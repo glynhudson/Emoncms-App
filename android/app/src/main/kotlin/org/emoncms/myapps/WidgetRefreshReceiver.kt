@@ -4,7 +4,6 @@ import android.appwidget.AppWidgetManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import java.util.concurrent.Executors
 
 /**
  * Non-exported BroadcastReceiver handling manual tap-to-refresh PendingIntents
@@ -15,7 +14,6 @@ class WidgetRefreshReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_REFRESH_SINGLE = "org.emoncms.myapps.INTERNAL_SINGLE_WIDGET_REFRESH"
         const val ACTION_REFRESH_MULTI = "org.emoncms.myapps.INTERNAL_MULTI_WIDGET_REFRESH"
-        private val executor = Executors.newSingleThreadExecutor()
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -30,7 +28,7 @@ class WidgetRefreshReceiver : BroadcastReceiver() {
 
         val manager = AppWidgetManager.getInstance(context)
         val pendingResult = goAsync()
-        executor.execute {
+        EmoncmsWidgetStore.refreshExecutor.execute {
             try {
                 when (action) {
                     ACTION_REFRESH_SINGLE -> SingleFeedWidgetProvider.refreshSingleWidgetSync(

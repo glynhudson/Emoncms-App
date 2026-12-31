@@ -6,9 +6,10 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
+import android.util.Log
 import android.view.View
 import android.widget.RemoteViews
-import java.util.concurrent.Executors
 
 /**
  * Resizable 4x2 Android home screen summary widget displaying 1 to 6 live Emoncms feeds.
@@ -16,7 +17,7 @@ import java.util.concurrent.Executors
 class MultiFeedWidgetProvider : AppWidgetProvider() {
     companion object {
         const val MAX_FEEDS = 6
-        private val executor = Executors.newSingleThreadExecutor()
+        private const val TAG = "EmoncmsMultiWidget"
 
         private val rowIds = intArrayOf(
             R.id.row_feed_0,
@@ -43,14 +44,20 @@ class MultiFeedWidgetProvider : AppWidgetProvider() {
             R.id.tv_value_5,
         )
 
-        fun refreshAll(context: Context) {
+        fun refreshAll(context: Context, excludeAccountId: String? = null) {
             val manager = AppWidgetManager.getInstance(context)
             val ids = manager.getAppWidgetIds(
                 ComponentName(context, MultiFeedWidgetProvider::class.java)
             )
             if (ids.isEmpty()) return
-            executor.execute {
-                for (id in ids) {
+            for (id in ids) {
+                EmoncmsWidgetStore.refreshExecutor.execute {
+                    if (excludeAccountId != null) {
+                        val existing = EmoncmsWidgetStore.loadMultiConfig(context, id)
+                        if (existing != null && existing.accountId == excludeAccountId) {
+                            return@execute
+                        }
+                    }
                     refreshMultiWidgetSync(context, manager, id)
                 }
             }
@@ -117,58 +124,69 @@ class MultiFeedWidgetProvider : AppWidgetProvider() {
             manager: AppWidgetManager,
             appWidgetId: Int,
         ) {
-            val config = EmoncmsWidgetStore.loadMultiConfig(context, appWidgetId) ?: return
-            if (config.feeds.isEmpty()) return
+            synchronized(EmoncmsWidgetStore.widgetLock(appWidgetId)) {
+                val config = EmoncmsWidgetStore.loadMultiConfig(context, appWidgetId) ?: return@synchronized
+                if (config.feeds.isEmpty()) return@synchronized
 
-            val generation = EmoncmsWidgetStore.currentAccountGeneration(config.accountId)
-            val creds = EmoncmsWidgetStore.resolveCredentials(context, config.accountId)
-            if (creds == null) {
-                EmoncmsWidgetStore.clearWidgetsForAccount(context, config.accountId)
-                return
-            }
+                val generation = EmoncmsWidgetStore.currentAccountGeneration(config.accountId)
+                val creds = EmoncmsWidgetStore.resolveCredentials(context, config.accountId)
+                if (creds == null) {
+                    EmoncmsWidgetStore.clearWidgetsForAccount(context, config.accountId)
+                    return@synchronized
+                }
 
-            if (!EmoncmsWidgetStore.commitWidgetUpdateIfValid(
-                    context,
-                    config.accountId,
-                    generation,
-                ) {
-                    updateWidgetViews(context, manager, appWidgetId, config, statusOverride = "Updating…")
-                }
-            ) {
-                return
-            }
-            try {
-                val (baseUrl, apiKey) = creds
-                val feedIds = config.feeds.map { it.id }
-                val values = EmoncmsWidgetApi.fetchLatestValues(baseUrl, apiKey, feedIds)
-                EmoncmsWidgetStore.commitWidgetUpdateIfValid(
-                    context,
-                    config.accountId,
-                    generation,
-                ) {
-                    val updatedFeeds = config.feeds.map { f ->
-                        f.copy(value = values[f.id] ?: f.value)
-                    }
-                    val updated = config.copy(
-                        feeds = updatedFeeds,
-                        lastUpdatedMs = System.currentTimeMillis(),
-                    )
-                    EmoncmsWidgetStore.saveMultiConfig(context, updated)
-                    updateWidgetViews(context, manager, appWidgetId, updated)
-                }
-            } catch (_: Exception) {
-                EmoncmsWidgetStore.commitWidgetUpdateIfValid(
-                    context,
-                    config.accountId,
-                    generation,
-                ) {
-                    updateWidgetViews(
+                if (!EmoncmsWidgetStore.commitWidgetUpdateIfValid(
                         context,
-                        manager,
-                        appWidgetId,
-                        config,
-                        statusOverride = "Offline • ${EmoncmsWidgetStore.formatUpdatedTime(config.lastUpdatedMs)}",
-                    )
+                        config.accountId,
+                        generation,
+                    ) {
+                        updateWidgetViews(context, manager, appWidgetId, config, statusOverride = "Updating…")
+                    }
+                ) {
+                    return@synchronized
+                }
+                try {
+                    val (baseUrl, apiKey) = creds
+                    val feedIds = config.feeds.map { it.id }
+                    val values = EmoncmsWidgetApi.fetchLatestValues(baseUrl, apiKey, feedIds)
+                    EmoncmsWidgetStore.commitWidgetUpdateIfValid(
+                        context,
+                        config.accountId,
+                        generation,
+                    ) {
+                        val latest = EmoncmsWidgetStore.loadMultiConfig(context, appWidgetId) ?: config
+                        val updatedFeeds = latest.feeds.map { f ->
+                            f.copy(value = values[f.id] ?: f.value)
+                        }
+                        val updated = latest.copy(
+                            feeds = updatedFeeds,
+                            lastUpdatedMs = System.currentTimeMillis(),
+                        )
+                        EmoncmsWidgetStore.saveMultiConfig(context, updated)
+                        updateWidgetViews(context, manager, appWidgetId, updated)
+                    }
+                } catch (e: Exception) {
+                    val errorLabel = EmoncmsWidgetApi.classifyError(e)
+                    Log.w(TAG, "Widget $appWidgetId refresh failed: $errorLabel (${e.javaClass.simpleName})")
+                    EmoncmsWidgetStore.commitWidgetUpdateIfValid(
+                        context,
+                        config.accountId,
+                        generation,
+                    ) {
+                        val latest = EmoncmsWidgetStore.loadMultiConfig(context, appWidgetId) ?: config
+                        // If a concurrent refresh (e.g., in-app sync) already succeeded, do not overwrite it with an error.
+                        if (latest.lastUpdatedMs > config.lastUpdatedMs) {
+                            updateWidgetViews(context, manager, appWidgetId, latest)
+                        } else {
+                            updateWidgetViews(
+                                context,
+                                manager,
+                                appWidgetId,
+                                latest,
+                                statusOverride = "$errorLabel • ${EmoncmsWidgetStore.formatUpdatedTime(latest.lastUpdatedMs)}",
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -179,16 +197,24 @@ class MultiFeedWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
     ) {
+        if (appWidgetIds.isEmpty()) return
         val pendingResult = goAsync()
-        executor.execute {
-            try {
-                for (id in appWidgetIds) {
-                    refreshMultiWidgetSync(context, appWidgetManager, id)
-                }
-            } finally {
-                pendingResult.finish()
-            }
-        }
+        EmoncmsWidgetStore.runWithPendingResult(
+            pendingResult,
+            appWidgetIds.map { id ->
+                { refreshMultiWidgetSync(context, appWidgetManager, id) }
+            },
+        )
+    }
+
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle,
+    ) {
+        val config = EmoncmsWidgetStore.loadMultiConfig(context, appWidgetId) ?: return
+        updateWidgetViews(context, appWidgetManager, appWidgetId, config)
     }
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {

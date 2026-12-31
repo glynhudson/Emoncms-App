@@ -29,6 +29,51 @@ class MainActivity : FlutterActivity() {
                         MultiFeedWidgetProvider.refreshAll(applicationContext)
                         result.success(true)
                     }
+                    "rebindWidgets" -> {
+                        EmoncmsWidgetStore.refreshExecutor.execute {
+                            EmoncmsWidgetStore.rebindAllWidgets(applicationContext)
+                        }
+                        result.success(true)
+                    }
+                    "syncWidgetsWithFeeds" -> {
+                        val accountId = call.argument<String>("accountId")?.trim().orEmpty()
+                        val rawValues = call.argument<Map<*, *>>("values")
+                        val parsedValues = mutableMapOf<Int, Double>()
+                        if (rawValues != null) {
+                            for ((k, v) in rawValues) {
+                                val feedId = k?.toString()?.toIntOrNull() ?: continue
+                                val numeric = when (v) {
+                                    is Number -> v.toDouble()
+                                    is String -> v.toDoubleOrNull()
+                                    else -> null
+                                }
+                                if (numeric != null && numeric.isFinite()) {
+                                    parsedValues[feedId] = numeric
+                                }
+                            }
+                        }
+                        if (accountId.isNotEmpty() && parsedValues.isNotEmpty()) {
+                            EmoncmsWidgetStore.refreshExecutor.execute {
+                                EmoncmsWidgetStore.applyLiveValuesForAccount(
+                                    applicationContext,
+                                    accountId,
+                                    parsedValues,
+                                )
+                            }
+                            SingleFeedWidgetProvider.refreshAll(
+                                applicationContext,
+                                excludeAccountId = accountId,
+                            )
+                            MultiFeedWidgetProvider.refreshAll(
+                                applicationContext,
+                                excludeAccountId = accountId,
+                            )
+                        } else {
+                            SingleFeedWidgetProvider.refreshAll(applicationContext)
+                            MultiFeedWidgetProvider.refreshAll(applicationContext)
+                        }
+                        result.success(true)
+                    }
                     "clearWidgetsForAccount" -> {
                         val accountId = call.argument<String>("accountId")?.trim().orEmpty()
                         if (accountId.isNotEmpty()) {

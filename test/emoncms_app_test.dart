@@ -1600,6 +1600,70 @@ void main() {
       expect(find.text('My Electric Feeds'), findsNothing);
       expect(sheetResult, isTrue);
     });
+
+    test('AppState rebinds Android widgets on startup and pushes live feed values on refreshFeeds',
+        () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const migrationChannel = MethodChannel('org.emoncms.myapps/legacy_migration');
+      final recordedCalls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(migrationChannel, (call) async {
+        recordedCalls.add(call);
+        return true;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(migrationChannel, null);
+      });
+
+      const account = EmoncmsAccount(
+        id: 'acc_widget',
+        name: 'Home',
+        host: 'emoncms.org',
+        apiKey: '',
+      );
+      SharedPreferences.setMockInitialValues({
+        'emoncms_v3_accounts': EmoncmsAccount.encodeList([account], includeSecrets: false),
+        'emoncms_v3_active_account': 'acc_widget',
+        'emoncms_v3_refresh_seconds': 0,
+        'emoncms_v3_legacy_cleaned': true,
+      });
+
+      final store = InMemoryCredentialStore({
+        'acc_widget': const AccountCredentials(apiKey: 'secret_read_key'),
+      });
+      final state = AppState(
+        api: EmoncmsApi(
+          client: MockClient((req) async {
+            if (req.url.path.endsWith('/feed/list.json')) {
+              return http.Response(
+                jsonEncode([
+                  {'id': '101', 'name': 'Battery SoC', 'tag': 'BMS', 'unit': '%', 'value': 23.0},
+                  {'id': '102', 'name': 'Flow temp', 'tag': 'Ashp', 'unit': '°C', 'value': 26.4},
+                  {'id': '103', 'name': 'Empty', 'tag': 'Ashp', 'unit': '', 'value': null},
+                ]),
+                200,
+              );
+            }
+            return http.Response('[]', 200);
+          }),
+        ),
+        credentialStore: store,
+        isAndroidOverride: true,
+      );
+      await state.init();
+
+      final methodNames = recordedCalls.map((c) => c.method).toList();
+      expect(methodNames, contains('rebindWidgets'));
+      expect(methodNames, contains('syncWidgetsWithFeeds'));
+
+      final syncCall = recordedCalls.firstWhere((c) => c.method == 'syncWidgetsWithFeeds');
+      final args = Map<String, dynamic>.from(syncCall.arguments as Map);
+      expect(args['accountId'], 'acc_widget');
+      expect(args.containsKey('apiKey'), isFalse);
+      final values = Map<String, dynamic>.from(args['values'] as Map);
+      expect(values, {'101': 23.0, '102': 26.4});
+    });
   });
 }
 
