@@ -148,18 +148,59 @@ jobs:
           flutter build apk --release
           flutter build appbundle --release
 
-      - name: Verify APK & AAB are NOT debug-signed
+      - name: Verify APK & AAB release signatures
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          for ARTIFACT in \
-            "build/app/outputs/flutter-apk/app-release.apk" \
-            "build/app/outputs/bundle/release/app-release.aab"; do
-            CERT_INFO=$(keytool -printcert -jarfile "$ARTIFACT")
-            if echo "$CERT_INFO" | grep -qi "CN=Android Debug"; then
-              echo "::error::$ARTIFACT is signed with the Android Debug certificate."
-              exit 1
-            fi
-          done
-          echo "Verified APK and AAB are signed with release certificate."
+          set -euo pipefail
+          APK_PATH="build/app/outputs/flutter-apk/app-release.apk"
+          AAB_PATH="build/app/outputs/bundle/release/app-release.aab"
+
+          EXPECTED_SHA256=$(keytool -list -v \
+            -keystore "$ANDROID_KEYSTORE_PATH" \
+            -alias "$ANDROID_KEY_ALIAS" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            | awk -F'SHA256:[[:space:]]*' '/^[[:space:]]*SHA256:/ {gsub(/[^0-9a-fA-F]/, "", $2); print tolower($2); exit}')
+          if [ ${#EXPECTED_SHA256} -ne 64 ]; then
+            echo "::error::Failed to read expected SHA-256 certificate fingerprint from release keystore."
+            exit 1
+          fi
+
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER=$(find "$SDK_DIR/build-tools" -maxdepth 2 -type f -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under $SDK_DIR/build-tools."
+            exit 1
+          fi
+
+          APK_CERT_INFO=$("$APKSIGNER" verify --print-certs "$APK_PATH")
+          if echo "$APK_CERT_INFO" | grep -qi "CN=Android Debug"; then
+            echo "::error::$APK_PATH is signed with the Android Debug certificate."
+            exit 1
+          fi
+          APK_SHA256=$(echo "$APK_CERT_INFO" | awk -F'SHA-256 digest:[[:space:]]*' '/Signer #1 certificate SHA-256 digest:/ {gsub(/[^0-9a-fA-F]/, "", $2); print tolower($2); exit}')
+          if [ -z "$APK_SHA256" ] || [ "$APK_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::$APK_PATH signing certificate SHA-256 ($APK_SHA256) does not match release keystore ($EXPECTED_SHA256)."
+            exit 1
+          fi
+
+          jarsigner -verify -strict \
+            -keystore "$ANDROID_KEYSTORE_PATH" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            "$AAB_PATH"
+          AAB_CERT_INFO=$(keytool -printcert -jarfile "$AAB_PATH")
+          if echo "$AAB_CERT_INFO" | grep -qiE "Not a signed jar file|CN=Android Debug"; then
+            echo "::error::$AAB_PATH is unsigned or signed with the Android Debug certificate."
+            exit 1
+          fi
+          AAB_SHA256=$(echo "$AAB_CERT_INFO" | awk -F'SHA256:[[:space:]]*' '/^[[:space:]]*SHA256:/ {gsub(/[^0-9a-fA-F]/, "", $2); print tolower($2); exit}')
+          if [ -z "$AAB_SHA256" ] || [ "$AAB_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::$AAB_PATH signing certificate SHA-256 ($AAB_SHA256) does not match release keystore ($EXPECTED_SHA256)."
+            exit 1
+          fi
+
+          echo "Verified APK and AAB signatures match release keystore SHA-256 ($EXPECTED_SHA256)."
 
       - name: Clean up decoded keystore
         if: always()

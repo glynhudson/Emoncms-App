@@ -26,7 +26,12 @@ import UIKit
         }
         switch call.method {
         case "readAllCredentials":
-          result(self.readAllCredentials())
+          switch self.readAllCredentials() {
+          case .success(let creds):
+            result(creds)
+          case .failure(let message):
+            result(FlutterError(code: "KEYCHAIN_READ_ERROR", message: message, details: nil))
+          }
         case "writeAllCredentials":
           guard let args = call.arguments as? [String: Any],
                 let raw = args["credentials"] as? [String: [String: String]] else {
@@ -38,11 +43,16 @@ import UIKit
           if let args = call.arguments as? [String: Any],
              let accountId = args["accountId"] as? String,
              !accountId.isEmpty {
-            var current = self.readAllCredentials()
-            current.removeValue(forKey: accountId)
-            _ = self.writeAllCredentials(current)
+            switch self.readAllCredentials() {
+            case .success(var current):
+              current.removeValue(forKey: accountId)
+              result(self.writeAllCredentials(current))
+            case .failure(let message):
+              result(FlutterError(code: "KEYCHAIN_READ_ERROR", message: message, details: nil))
+            }
+          } else {
+            result(true)
           }
-          result(true)
         default:
           result(FlutterMethodNotImplemented)
         }
@@ -50,7 +60,12 @@ import UIKit
     }
   }
 
-  private func readAllCredentials() -> [String: [String: String]] {
+  private enum KeychainReadResult {
+    case success([String: [String: String]])
+    case failure(String)
+  }
+
+  private func readAllCredentials() -> KeychainReadResult {
     let query: [String: Any] = [
       kSecClass as String: kSecClassGenericPassword,
       kSecAttrService as String: keychainService,
@@ -60,12 +75,17 @@ import UIKit
     ]
     var item: CFTypeRef?
     let status = SecItemCopyMatching(query as CFDictionary, &item)
-    guard status == errSecSuccess,
-          let data = item as? Data,
-          let decoded = try? JSONSerialization.jsonObject(with: data) as? [String: [String: String]] else {
-      return [:]
+    if status == errSecItemNotFound {
+      return .success([:])
     }
-    return decoded
+    guard status == errSecSuccess else {
+      return .failure("Keychain read failed (OSStatus \(status))")
+    }
+    guard let data = item as? Data,
+          let decoded = try? JSONSerialization.jsonObject(with: data) as? [String: [String: String]] else {
+      return .failure("Stored Keychain credential payload could not be parsed")
+    }
+    return .success(decoded)
   }
 
   private func writeAllCredentials(_ credentials: [String: [String: String]]) -> Bool {
@@ -77,10 +97,20 @@ import UIKit
       kSecAttrService as String: keychainService,
       kSecAttrAccount as String: keychainAccount,
     ]
-    SecItemDelete(query as CFDictionary)
-    var attributes = query
-    attributes[kSecValueData as String] = data
-    attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-    return SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess
+    let updateAttributes: [String: Any] = [
+      kSecValueData as String: data,
+      kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+    ]
+    let updateStatus = SecItemUpdate(query as CFDictionary, updateAttributes as CFDictionary)
+    if updateStatus == errSecSuccess {
+      return true
+    }
+    if updateStatus == errSecItemNotFound {
+      var insertAttributes = query
+      insertAttributes[kSecValueData as String] = data
+      insertAttributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+      return SecItemAdd(insertAttributes as CFDictionary, nil) == errSecSuccess
+    }
+    return false
   }
 }

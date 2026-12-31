@@ -82,37 +82,52 @@ class SingleFeedWidgetProvider : AppWidgetProvider() {
             val config = EmoncmsWidgetStore.loadSingleConfig(context, appWidgetId) ?: return
             if (config.feedId <= 0) return
 
-            updateWidgetViews(context, manager, appWidgetId, config, statusOverride = "Updating…")
+            val generation = EmoncmsWidgetStore.currentAccountGeneration(config.accountId)
+            val creds = EmoncmsWidgetStore.resolveCredentials(context, config.accountId)
+            if (creds == null) {
+                EmoncmsWidgetStore.clearWidgetsForAccount(context, config.accountId)
+                return
+            }
+
+            if (!EmoncmsWidgetStore.commitWidgetUpdateIfValid(
+                    context,
+                    config.accountId,
+                    generation,
+                ) {
+                    updateWidgetViews(context, manager, appWidgetId, config, statusOverride = "Updating…")
+                }
+            ) {
+                return
+            }
             try {
-                val creds = EmoncmsWidgetStore.resolveCredentials(context, config.accountId)
-                if (creds == null) {
-                    val cleared = config.copy(lastValue = null, lastUpdatedMs = 0L)
-                    EmoncmsWidgetStore.saveSingleConfig(context, cleared)
+                val (baseUrl, apiKey) = creds
+                val values = EmoncmsWidgetApi.fetchLatestValues(baseUrl, apiKey, listOf(config.feedId))
+                EmoncmsWidgetStore.commitWidgetUpdateIfValid(
+                    context,
+                    config.accountId,
+                    generation,
+                ) {
+                    val updated = config.copy(
+                        lastValue = values[config.feedId] ?: config.lastValue,
+                        lastUpdatedMs = System.currentTimeMillis(),
+                    )
+                    EmoncmsWidgetStore.saveSingleConfig(context, updated)
+                    updateWidgetViews(context, manager, appWidgetId, updated)
+                }
+            } catch (_: Exception) {
+                EmoncmsWidgetStore.commitWidgetUpdateIfValid(
+                    context,
+                    config.accountId,
+                    generation,
+                ) {
                     updateWidgetViews(
                         context,
                         manager,
                         appWidgetId,
-                        cleared,
-                        statusOverride = "Account removed",
+                        config,
+                        statusOverride = "Offline • ${EmoncmsWidgetStore.formatUpdatedTime(config.lastUpdatedMs)}",
                     )
-                    return
                 }
-                val (baseUrl, apiKey) = creds
-                val values = EmoncmsWidgetApi.fetchLatestValues(baseUrl, apiKey, listOf(config.feedId))
-                val updated = config.copy(
-                    lastValue = values[config.feedId] ?: config.lastValue,
-                    lastUpdatedMs = System.currentTimeMillis(),
-                )
-                EmoncmsWidgetStore.saveSingleConfig(context, updated)
-                updateWidgetViews(context, manager, appWidgetId, updated)
-            } catch (_: Exception) {
-                updateWidgetViews(
-                    context,
-                    manager,
-                    appWidgetId,
-                    config,
-                    statusOverride = "Offline • ${EmoncmsWidgetStore.formatUpdatedTime(config.lastUpdatedMs)}",
-                )
             }
         }
     }

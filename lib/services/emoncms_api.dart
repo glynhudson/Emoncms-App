@@ -107,7 +107,7 @@ class EmoncmsApi {
       (chunk) {
         totalBytes += chunk.length;
         if (totalBytes > _maxResponseBytes) {
-          sub.cancel();
+          sub.cancel().catchError((_) {});
           if (!completer.isCompleted) {
             completer.completeError(
               const EmoncmsApiException('Server response exceeded maximum allowed size'),
@@ -140,6 +140,7 @@ class EmoncmsApi {
       final streamed = await _client.send(request);
       final contentLength = streamed.contentLength;
       if (contentLength != null && contentLength > _maxResponseBytes) {
+        await streamed.stream.listen((_) {}).cancel();
         throw const EmoncmsApiException('Server response exceeded maximum allowed size');
       }
       final bytes = await _readBoundedBytes(streamed.stream);

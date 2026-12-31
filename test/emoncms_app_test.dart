@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:emoncms_app/main.dart';
@@ -1049,6 +1050,243 @@ void main() {
       );
       await reloaded.init();
       expect(reloaded.gravatarEnabled, isFalse);
+    });
+
+    test('AppState migration into CredentialStore preserves non-first active account ID', () async {
+      const acc1 = EmoncmsAccount(
+        id: 'acc_1',
+        name: 'First',
+        host: 'emoncms.org',
+        apiKey: 'secret_key_1',
+      );
+      const acc2 = EmoncmsAccount(
+        id: 'acc_2',
+        name: 'Second',
+        host: 'emoncms.org',
+        apiKey: 'secret_key_2',
+        writeApiKey: 'write_key_2',
+      );
+      SharedPreferences.setMockInitialValues({
+        'emoncms_v3_accounts': EmoncmsAccount.encodeList([acc1, acc2]),
+        'emoncms_v3_active_account': 'acc_2',
+        'emoncms_v3_refresh_seconds': 0,
+      });
+
+      final secureStore = InMemoryCredentialStore();
+      final state = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+        credentialStore: secureStore,
+      );
+      await state.init();
+
+      expect(state.activeAccount?.id, 'acc_2');
+      expect(state.activeAccount?.apiKey, 'secret_key_2');
+      expect(secureStore.snapshot['acc_1']?.apiKey, 'secret_key_1');
+      expect(secureStore.snapshot['acc_2']?.writeApiKey, 'write_key_2');
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('emoncms_v3_active_account'), 'acc_2');
+      final rawPrefs = prefs.getString('emoncms_v3_accounts') ?? '';
+      expect(rawPrefs, isNot(contains('secret_key_1')));
+      expect(rawPrefs, isNot(contains('secret_key_2')));
+      expect(rawPrefs, isNot(contains('write_key_2')));
+    });
+
+    test('AppState blocks account mutations and preserves secrets when secure store read fails', () async {
+      const metadataOnly = EmoncmsAccount(
+        id: 'acc_1',
+        name: 'Protected',
+        host: 'emoncms.org',
+        apiKey: '',
+      );
+      SharedPreferences.setMockInitialValues({
+        'emoncms_v3_accounts': EmoncmsAccount.encodeList([metadataOnly], includeSecrets: false),
+        'emoncms_v3_active_account': 'acc_1',
+        'emoncms_v3_refresh_seconds': 0,
+      });
+
+      final secureStore = InMemoryCredentialStore({
+        'acc_1': const AccountCredentials(apiKey: 'existing_key', writeApiKey: 'existing_write'),
+      })..failReads = true;
+
+      final state = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+        credentialStore: secureStore,
+      );
+      await state.init();
+
+      expect(state.credentialLoadFailed, isTrue);
+
+      await expectLater(
+        state.saveAccount(
+          const EmoncmsAccount(
+            id: 'acc_new',
+            name: 'New',
+            host: 'emoncms.org',
+            apiKey: 'new_secret',
+          ),
+        ),
+        throwsA(isA<CredentialStorageException>()),
+      );
+      await expectLater(
+        state.deleteAccount('acc_1'),
+        throwsA(isA<CredentialStorageException>()),
+      );
+
+      // Existing secure-store entry and account list must remain completely intact
+      expect(secureStore.snapshot['acc_1']?.apiKey, 'existing_key');
+      expect(secureStore.snapshot['acc_1']?.writeApiKey, 'existing_write');
+      expect(state.accounts.length, 1);
+    });
+
+    test('AppState refuses plaintext SharedPreferences fallback when secure store write fails', () async {
+      const existing = EmoncmsAccount(
+        id: 'acc_1',
+        name: 'Existing',
+        host: 'emoncms.org',
+        apiKey: 'existing_read_key',
+      );
+      SharedPreferences.setMockInitialValues({
+        'emoncms_v3_accounts': EmoncmsAccount.encodeList([existing], includeSecrets: false),
+        'emoncms_v3_active_account': 'acc_1',
+        'emoncms_v3_refresh_seconds': 0,
+      });
+
+      final secureStore = InMemoryCredentialStore({
+        'acc_1': const AccountCredentials(apiKey: 'existing_read_key'),
+      });
+      final state = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+        credentialStore: secureStore,
+      );
+      await state.init();
+
+      secureStore.failWrites = true;
+      await expectLater(
+        state.saveAccount(
+          const EmoncmsAccount(
+            id: 'acc_2',
+            name: 'Should Not Leak',
+            host: 'emoncms.org',
+            apiKey: 'super_secret_read_key',
+            writeApiKey: 'super_secret_write_key',
+          ),
+        ),
+        throwsA(isA<CredentialStorageException>()),
+      );
+
+      expect(state.accounts.length, 1);
+      final prefs = await SharedPreferences.getInstance();
+      final rawPrefs = prefs.getString('emoncms_v3_accounts') ?? '';
+      expect(rawPrefs, isNot(contains('super_secret_read_key')));
+      expect(rawPrefs, isNot(contains('super_secret_write_key')));
+      expect(rawPrefs, isNot(contains('existing_read_key')));
+    });
+
+    test('gravatarDisabled persists, suppresses lookup, and Gravatar auto-fetch preserves active account ID',
+        () async {
+      const disabledAccount = EmoncmsAccount(
+        id: 'acc_disabled',
+        name: 'No Gravatar',
+        host: 'emoncms.org',
+        apiKey: 'rk_1',
+        gravatarHash: '84059b07d4be67b806386c0aad8070a23f18836bbaae342275dc0a83414c32ee',
+        gravatarDisabled: true,
+      );
+      expect(disabledAccount.gravatarUrl, isNull);
+      final decoded = EmoncmsAccount.decodeList(EmoncmsAccount.encodeList([disabledAccount])).first;
+      expect(decoded.gravatarDisabled, isTrue);
+      expect(decoded.gravatarUrl, isNull);
+
+      var profileRequests = 0;
+      final client = MockClient((req) async {
+        if (req.url.path.endsWith('/user/get.json')) {
+          profileRequests++;
+          return http.Response(jsonEncode({'gravatar': 'MyEmailAddress@example.com'}), 200);
+        }
+        return http.Response('[]', 200);
+      });
+
+      const optedOut = EmoncmsAccount(
+        id: 'acc_1',
+        name: 'Opted Out',
+        host: 'emoncms.org',
+        apiKey: 'rk_1',
+        gravatarDisabled: true,
+      );
+      const optedIn = EmoncmsAccount(
+        id: 'acc_2',
+        name: 'Opted In',
+        host: 'emoncms.org',
+        apiKey: 'rk_2',
+      );
+      SharedPreferences.setMockInitialValues({
+        'emoncms_v3_accounts': EmoncmsAccount.encodeList([optedOut, optedIn], includeSecrets: false),
+        'emoncms_v3_active_account': 'acc_1',
+        'emoncms_v3_refresh_seconds': 0,
+      });
+
+      final secureStore = InMemoryCredentialStore({
+        'acc_1': const AccountCredentials(apiKey: 'rk_1'),
+        'acc_2': const AccountCredentials(apiKey: 'rk_2'),
+      });
+      final state = AppState(
+        api: EmoncmsApi(client: client),
+        credentialStore: secureStore,
+      );
+      await state.init();
+      await Future<void>.delayed(Duration.zero);
+
+      // Active account is opted out -> must never query /user/get.json
+      expect(profileRequests, 0);
+
+      // Switching to opted-in second account fetches Gravatar AND preserves active account ID in prefs
+      await state.selectAccount('acc_2');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(profileRequests, 1);
+      expect(
+        state.activeAccount?.gravatarHash,
+        '84059b07d4be67b806386c0aad8070a23f18836bbaae342275dc0a83414c32ee',
+      );
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('emoncms_v3_active_account'), 'acc_2');
+    });
+
+    test('EmoncmsApi cancels response stream when Content-Length exceeds maximum allowed size', () async {
+      var cancelled = false;
+      final controller = StreamController<List<int>>(
+        onCancel: () {
+          cancelled = true;
+        },
+      );
+      addTearDown(controller.close);
+
+      final client = MockClient.streaming((request, bodyStream) async {
+        return http.StreamedResponse(
+          controller.stream,
+          200,
+          contentLength: (10 * 1024 * 1024) + 1,
+        );
+      });
+      final api = EmoncmsApi(client: client);
+      const account = EmoncmsAccount(
+        id: '1',
+        name: 'Main',
+        host: 'emoncms.org',
+        apiKey: 'rk',
+      );
+
+      await expectLater(
+        api.fetchFeeds(account),
+        throwsA(
+          isA<EmoncmsApiException>().having(
+            (e) => e.message,
+            'message',
+            contains('maximum allowed size'),
+          ),
+        ),
+      );
+      expect(cancelled, isTrue);
     });
   });
 }
