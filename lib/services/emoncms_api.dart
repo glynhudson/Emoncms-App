@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -20,43 +23,145 @@ class EmoncmsApi {
 
   final http.Client _client;
   static const _timeout = Duration(seconds: 12);
+  static const _maxResponseBytes = 10 * 1024 * 1024; // 10 MiB safety cap
 
-  static String _normalizeHost(String host) {
-    var cleaned = host.trim();
-    cleaned = cleaned.replaceFirst(RegExp(r'^https?://', caseSensitive: false), '');
-    while (cleaned.endsWith('/')) {
-      cleaned = cleaned.substring(0, cleaned.length - 1);
+  static final _secretParamPattern = RegExp(
+    r'((?:api|read|write)?key|password|token|pass|secret)=([^&\s),]+)',
+    caseSensitive: false,
+  );
+  static final _clientUriSuffixPattern = RegExp(r',?\s*uri=https?://\S+', caseSensitive: false);
+
+  /// Produces a safe, user-facing error message with no URLs, API keys, or passwords.
+  static String sanitizeErrorMessage(Object error) {
+    if (error is EmoncmsApiException) {
+      return redactSensitiveText(error.message);
     }
-    return cleaned;
+    if (error is TimeoutException) {
+      return 'Request timed out. Check your server address and connection.';
+    }
+    if (error is HandshakeException || error is TlsException) {
+      return 'SSL/TLS handshake failed. Check HTTPS certificate settings.';
+    }
+    if (error is SocketException) {
+      final msg = error.message.trim();
+      return msg.isNotEmpty
+          ? 'Network error: ${redactSensitiveText(msg)}'
+          : 'Network error: unable to reach server.';
+    }
+    if (error is FormatException) {
+      return 'Unexpected response format from server.';
+    }
+    if (error is http.ClientException) {
+      final msg = redactSensitiveText(error.message).trim();
+      return msg.isNotEmpty ? msg : 'Network request failed.';
+    }
+    return redactSensitiveText(error.toString());
   }
+
+  /// Strips `uri=...` suffixes and redacts sensitive query parameters from arbitrary text.
+  static String redactSensitiveText(String raw) {
+    var cleaned = raw.replaceAll(_clientUriSuffixPattern, '');
+    cleaned = cleaned.replaceAllMapped(_secretParamPattern, (m) => '${m.group(1)}=[REDACTED]');
+    return cleaned.trim();
+  }
+
+  static void _validateAccountHost(String host, bool useSsl) {
+    final validationError = EmoncmsAccount.validateHost(host);
+    if (validationError != null) {
+      throw EmoncmsApiException(validationError);
+    }
+    if (!useSsl && EmoncmsAccount.isEmoncmsOrgHost(host)) {
+      throw const EmoncmsApiException('HTTPS is required for emoncms.org.');
+    }
+  }
+
+  static Map<String, String> _authHeaders(String apiKey) => {
+        'Authorization': 'Bearer ${apiKey.trim()}',
+        'Accept': 'application/json',
+      };
 
   Uri _buildUri(EmoncmsAccount account, String endpoint, [Map<String, String>? params]) {
-    final query = <String, String>{
-      'apikey': account.apiKey.trim(),
-      ...?params,
-    };
+    _validateAccountHost(account.host, account.useSsl);
     final base = Uri.parse(account.baseUrl);
     final combinedPath = '${base.path.replaceFirst(RegExp(r'/$'), '')}$endpoint';
-    return base.replace(path: combinedPath, queryParameters: query);
+    return base.replace(
+      path: combinedPath,
+      queryParameters: (params != null && params.isNotEmpty) ? params : null,
+    );
   }
 
-  Uri _buildWriteUri(EmoncmsAccount account, String endpoint, [Map<String, String>? params]) {
+  String _requireWriteKey(EmoncmsAccount account) {
     final writeKey = account.writeApiKey?.trim() ?? '';
     if (writeKey.isEmpty) {
       throw const EmoncmsApiException('Read-Write API key is required for this action');
     }
-    final query = <String, String>{
-      'apikey': writeKey,
-      ...?params,
-    };
-    final base = Uri.parse(account.baseUrl);
-    final combinedPath = '${base.path.replaceFirst(RegExp(r'/$'), '')}$endpoint';
-    return base.replace(path: combinedPath, queryParameters: query);
+    return writeKey;
   }
 
-  Future<dynamic> _getJson(Uri uri) async {
+  Future<Uint8List> _readBoundedBytes(http.ByteStream stream) {
+    final completer = Completer<Uint8List>();
+    final builder = BytesBuilder(copy: false);
+    var totalBytes = 0;
+    late final StreamSubscription<List<int>> sub;
+    sub = stream.listen(
+      (chunk) {
+        totalBytes += chunk.length;
+        if (totalBytes > _maxResponseBytes) {
+          sub.cancel().catchError((_) {});
+          if (!completer.isCompleted) {
+            completer.completeError(
+              const EmoncmsApiException('Server response exceeded maximum allowed size'),
+            );
+          }
+          return;
+        }
+        builder.add(chunk);
+      },
+      onError: (Object error, StackTrace stack) {
+        if (!completer.isCompleted) {
+          completer.completeError(error, stack);
+        }
+      },
+      onDone: () {
+        if (!completer.isCompleted) {
+          completer.complete(builder.takeBytes());
+        }
+      },
+      cancelOnError: true,
+    );
+    return completer.future;
+  }
+
+  Future<http.Response> _sendBounded(
+    http.Request request, {
+    Duration timeout = _timeout,
+  }) async {
+    Future<http.Response> execute() async {
+      final streamed = await _client.send(request);
+      final contentLength = streamed.contentLength;
+      if (contentLength != null && contentLength > _maxResponseBytes) {
+        await streamed.stream.listen((_) {}).cancel();
+        throw const EmoncmsApiException('Server response exceeded maximum allowed size');
+      }
+      final bytes = await _readBoundedBytes(streamed.stream);
+      return http.Response.bytes(
+        bytes,
+        streamed.statusCode,
+        request: request,
+        headers: streamed.headers,
+        isRedirect: streamed.isRedirect,
+        persistentConnection: streamed.persistentConnection,
+        reasonPhrase: streamed.reasonPhrase,
+      );
+    }
+
+    return execute().timeout(timeout);
+  }
+
+  Future<dynamic> _getJson(Uri uri, {required String apiKey}) async {
     try {
-      final response = await _client.get(uri).timeout(_timeout);
+      final request = http.Request('GET', uri)..headers.addAll(_authHeaders(apiKey));
+      final response = await _sendBounded(request);
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw EmoncmsApiException('Server returned HTTP ${response.statusCode}');
       }
@@ -66,19 +171,31 @@ class EmoncmsApi {
       }
       final decoded = jsonDecode(body);
       if (decoded is Map && decoded['success'] == false) {
-        throw EmoncmsApiException(decoded['message']?.toString() ?? 'Emoncms API error');
+        throw EmoncmsApiException(
+          redactSensitiveText(decoded['message']?.toString() ?? 'Emoncms API error'),
+        );
       }
       return decoded;
     } on EmoncmsApiException {
       rethrow;
     } catch (e) {
-      throw EmoncmsApiException('Connection failed: $e');
+      throw EmoncmsApiException('Connection failed: ${sanitizeErrorMessage(e)}');
     }
   }
 
-  Future<dynamic> _postFormJson(Uri uri, Map<String, String> formBody) async {
+  Future<dynamic> _postFormJson(
+    Uri uri,
+    Map<String, String> formBody, {
+    required String apiKey,
+  }) async {
     try {
-      final response = await _client.post(uri, body: formBody).timeout(_timeout);
+      final request = http.Request('POST', uri)
+        ..headers.addAll(_authHeaders(apiKey))
+        ..bodyFields = {
+          'apikey': apiKey.trim(),
+          ...formBody,
+        };
+      final response = await _sendBounded(request);
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw EmoncmsApiException('Server returned HTTP ${response.statusCode}');
       }
@@ -95,14 +212,47 @@ class EmoncmsApi {
         );
       }
       if (decoded is Map && decoded['success'] == false) {
-        throw EmoncmsApiException(decoded['message']?.toString() ?? 'Emoncms API error');
+        throw EmoncmsApiException(
+          redactSensitiveText(decoded['message']?.toString() ?? 'Emoncms API error'),
+        );
       }
       return decoded;
     } on EmoncmsApiException {
       rethrow;
     } catch (e) {
-      throw EmoncmsApiException('Request failed: $e');
+      throw EmoncmsApiException('Request failed: ${sanitizeErrorMessage(e)}');
     }
+  }
+
+  /// Splits a combined `Set-Cookie` header into individual cookie strings while
+  /// preserving commas inside `Expires=Wed, 21 Oct ...` attributes.
+  static List<String> _splitSetCookieHeader(String rawHeader) {
+    final result = <String>[];
+    final matches = RegExp(r'(?:^|,\s*)(?=[^=;\s]+=)').allMatches(rawHeader).toList();
+    if (matches.isEmpty) return result;
+    for (var i = 0; i < matches.length; i++) {
+      final start = matches[i].end;
+      final end = (i + 1 < matches.length) ? matches[i + 1].start : rawHeader.length;
+      final part = rawHeader.substring(start, end).trim();
+      if (part.isNotEmpty) result.add(part);
+    }
+    return result;
+  }
+
+  static String? _extractCookieHeader(String? setCookieHeader) {
+    if (setCookieHeader == null || setCookieHeader.trim().isEmpty) return null;
+    final pairs = <String>[];
+    for (final rawCookie in _splitSetCookieHeader(setCookieHeader)) {
+      try {
+        final parsed = Cookie.fromSetCookieValue(rawCookie);
+        if (parsed.name.isNotEmpty) {
+          pairs.add('${parsed.name}=${parsed.value}');
+        }
+      } catch (_) {
+        // Ignore malformed cookie segments.
+      }
+    }
+    return pairs.isEmpty ? null : pairs.join('; ');
   }
 
   /// Authenticates with Emoncms username & password via POST /user/auth.json
@@ -113,23 +263,22 @@ class EmoncmsApi {
     required bool useSsl,
     required String username,
     required String password,
+    bool fetchGravatar = true,
   }) async {
-    final normalizedHost = _normalizeHost(host);
-    if (normalizedHost.isEmpty) {
-      throw const EmoncmsApiException('Enter an Emoncms server host');
-    }
+    _validateAccountHost(host, useSsl);
+    final normalizedHost = EmoncmsAccount.normalizeHostString(host);
     final base = Uri.parse('${useSsl ? 'https' : 'http'}://$normalizedHost');
     final combinedPath = '${base.path.replaceFirst(RegExp(r'/$'), '')}/user/auth.json';
     final uri = base.replace(path: combinedPath);
 
     try {
-      final response = await _client.post(
-        uri,
-        body: {
+      final request = http.Request('POST', uri)
+        ..headers['Accept'] = 'application/json'
+        ..bodyFields = {
           'username': username.trim(),
           'password': password,
-        },
-      ).timeout(_timeout);
+        };
+      final response = await _sendBounded(request);
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw EmoncmsApiException('Server returned HTTP ${response.statusCode}');
@@ -144,7 +293,9 @@ class EmoncmsApi {
       }
       if (decoded['success'] != true) {
         throw EmoncmsApiException(
-          decoded['message']?.toString() ?? 'Incorrect username or password',
+          redactSensitiveText(
+            decoded['message']?.toString() ?? 'Incorrect username or password',
+          ),
         );
       }
       final readKey = decoded['apikey_read']?.toString().trim() ?? '';
@@ -153,8 +304,11 @@ class EmoncmsApi {
       }
 
       // Best-effort fetch of the Emoncms profile's Gravatar address via interactive session.
-      String? gravatarHash = GravatarHelper.hashFromAddress(decoded['gravatar']?.toString());
-      gravatarHash ??= await _fetchGravatarViaInteractiveLogin(base, username.trim(), password);
+      String? gravatarHash;
+      if (fetchGravatar) {
+        gravatarHash = GravatarHelper.hashFromAddress(decoded['gravatar']?.toString());
+        gravatarHash ??= await _fetchGravatarViaInteractiveLogin(base, username.trim(), password);
+      }
 
       return EmoncmsAuthResult(
         userId: int.tryParse(decoded['userid']?.toString() ?? '') ?? 0,
@@ -165,7 +319,7 @@ class EmoncmsApi {
     } on EmoncmsApiException {
       rethrow;
     } catch (e) {
-      throw EmoncmsApiException('Login failed: $e');
+      throw EmoncmsApiException('Login failed: ${sanitizeErrorMessage(e)}');
     }
   }
 
@@ -175,49 +329,24 @@ class EmoncmsApi {
     String password,
   ) async {
     final prefix = base.path.replaceFirst(RegExp(r'/$'), '');
+    String? cookieHeader;
     try {
-      final loginResp = await _client.post(
-        base.replace(path: '$prefix/user/login.json'),
-        body: {
+      final loginReq = http.Request('POST', base.replace(path: '$prefix/user/login.json'))
+        ..headers['Accept'] = 'application/json'
+        ..bodyFields = {
           'username': username,
           'password': password,
           'rememberme': '0',
-        },
-      ).timeout(const Duration(seconds: 6));
+        };
+      final loginResp = await _sendBounded(loginReq, timeout: const Duration(seconds: 6));
 
-      final setCookie = loginResp.headers['set-cookie'];
-      if (setCookie == null || setCookie.trim().isEmpty) return null;
+      cookieHeader = _extractCookieHeader(loginResp.headers['set-cookie']);
+      if (cookieHeader == null) return null;
 
-      // Extract cookie name=value pairs from Set-Cookie header(s).
-      final cookiePairs = RegExp(r'(?:^|,)\s*([^=;\s]+=[^;,\s]+)')
-          .allMatches(setCookie)
-          .map((m) => m.group(1)!)
-          .where((p) {
-            final lower = p.toLowerCase();
-            return !lower.startsWith('path=') &&
-                !lower.startsWith('domain=') &&
-                !lower.startsWith('expires=') &&
-                !lower.startsWith('max-age=') &&
-                !lower.startsWith('samesite=');
-          })
-          .toList();
-      if (cookiePairs.isEmpty) return null;
-      final cookieHeader = cookiePairs.join('; ');
-
-      final profileResp = await _client
-          .get(
-            base.replace(path: '$prefix/user/get.json'),
-            headers: {'Cookie': cookieHeader},
-          )
-          .timeout(const Duration(seconds: 6));
-
-      // Best-effort clean logout of the temporary session.
-      _client
-          .post(
-            base.replace(path: '$prefix/user/logout.json'),
-            headers: {'Cookie': cookieHeader},
-          )
-          .catchError((_) => http.Response('', 200));
+      final profileReq = http.Request('GET', base.replace(path: '$prefix/user/get.json'))
+        ..headers['Cookie'] = cookieHeader
+        ..headers['Accept'] = 'application/json';
+      final profileResp = await _sendBounded(profileReq, timeout: const Duration(seconds: 6));
 
       if (profileResp.statusCode < 200 || profileResp.statusCode >= 300) return null;
       final decoded = jsonDecode(profileResp.body);
@@ -227,20 +356,28 @@ class EmoncmsApi {
       }
     } catch (_) {
       // Optional best-effort lookup; ignore errors cleanly.
+    } finally {
+      if (cookieHeader != null) {
+        try {
+          final logoutReq = http.Request('POST', base.replace(path: '$prefix/user/logout.json'))
+            ..headers['Cookie'] = cookieHeader;
+          await _sendBounded(logoutReq, timeout: const Duration(seconds: 4));
+        } catch (_) {
+          // Best-effort session termination.
+        }
+      }
     }
     return null;
   }
 
   /// Best-effort fetch of the account's Gravatar SHA-256 hash via /user/get.json
-  /// (supported on older/self-hosted Emoncms installs that permit API-key profile reads).
+  /// using only the Read API key via Bearer header (never transmits Write key).
   Future<String?> fetchGravatarHash(EmoncmsAccount account) async {
-    final key = account.canWrite ? account.writeApiKey!.trim() : account.apiKey.trim();
+    final key = account.apiKey.trim();
     if (key.isEmpty) return null;
     try {
-      final base = Uri.parse(account.baseUrl);
-      final combinedPath = '${base.path.replaceFirst(RegExp(r'/$'), '')}/user/get.json';
-      final uri = base.replace(path: combinedPath, queryParameters: {'apikey': key});
-      final decoded = await _getJson(uri);
+      final uri = _buildUri(account, '/user/get.json');
+      final decoded = await _getJson(uri, apiKey: key);
       if (decoded is Map) {
         return GravatarHelper.hashFromAddress(decoded['gravatar']?.toString());
       }
@@ -283,7 +420,7 @@ class EmoncmsApi {
   /// Fetches all feeds in the account via /feed/list.json.
   Future<List<EmoncmsFeed>> fetchFeeds(EmoncmsAccount account) async {
     final uri = _buildUri(account, '/feed/list.json');
-    final decoded = await _getJson(uri);
+    final decoded = await _getJson(uri, apiKey: account.apiKey);
     if (decoded is! List) {
       throw const EmoncmsApiException('Unexpected feed list format (check API key)');
     }
@@ -296,7 +433,7 @@ class EmoncmsApi {
   /// Fetches configured Emoncms Apps via /app/list.json.
   Future<List<EmoncmsAppEntry>> fetchApps(EmoncmsAccount account) async {
     final uri = _buildUri(account, '/app/list.json');
-    final decoded = await _getJson(uri);
+    final decoded = await _getJson(uri, apiKey: account.apiKey);
     if (decoded is! List) return [];
     return decoded
         .whereType<Map>()
@@ -307,7 +444,7 @@ class EmoncmsApi {
   /// Fetches user dashboards via /dashboard/list.json.
   Future<List<EmoncmsDashboard>> fetchDashboards(EmoncmsAccount account) async {
     final uri = _buildUri(account, '/dashboard/list.json');
-    final decoded = await _getJson(uri);
+    final decoded = await _getJson(uri, apiKey: account.apiKey);
     if (decoded is! List) return [];
     return decoded
         .whereType<Map>()
@@ -318,7 +455,7 @@ class EmoncmsApi {
   /// Fetches saved graphs via /graph/getall.json.
   Future<List<EmoncmsSavedGraph>> fetchSavedGraphs(EmoncmsAccount account) async {
     final uri = _buildUri(account, '/graph/getall.json');
-    final decoded = await _getJson(uri);
+    final decoded = await _getJson(uri, apiKey: account.apiKey);
     final rawList = decoded is Map ? decoded['user'] : decoded;
     if (rawList is! List) return [];
     return rawList
@@ -343,9 +480,14 @@ class EmoncmsApi {
     EmoncmsAccount account,
     Map<String, dynamic> payload,
   ) async {
-    final uri = _buildWriteUri(account, '/graph/create.json');
+    final writeKey = _requireWriteKey(account);
+    final uri = _buildUri(account, '/graph/create.json');
     final prepared = _prepareGraphPayload(payload)..remove('id');
-    final decoded = await _postFormJson(uri, {'data': jsonEncode(prepared)});
+    final decoded = await _postFormJson(
+      uri,
+      {'data': jsonEncode(prepared)},
+      apiKey: writeKey,
+    );
     if (decoded is Map) {
       final msg = decoded['message']?.toString() ?? '';
       final match = RegExp(r'graph saved id\s*:\s*(\d+)', caseSensitive: false).firstMatch(msg);
@@ -362,18 +504,24 @@ class EmoncmsApi {
     int graphId,
     Map<String, dynamic> payload,
   ) async {
-    final uri = _buildWriteUri(account, '/graph/update.json');
+    final writeKey = _requireWriteKey(account);
+    final uri = _buildUri(account, '/graph/update.json');
     final prepared = _prepareGraphPayload(payload)..['id'] = graphId;
-    await _postFormJson(uri, {
-      'id': '$graphId',
-      'data': jsonEncode(prepared),
-    });
+    await _postFormJson(
+      uri,
+      {
+        'id': '$graphId',
+        'data': jsonEncode(prepared),
+      },
+      apiKey: writeKey,
+    );
   }
 
   /// Deletes an existing saved graph via POST /graph/delete.json.
   Future<void> deleteSavedGraph(EmoncmsAccount account, int graphId) async {
-    final uri = _buildWriteUri(account, '/graph/delete.json');
-    await _postFormJson(uri, {'id': '$graphId'});
+    final writeKey = _requireWriteKey(account);
+    final uri = _buildUri(account, '/graph/delete.json');
+    await _postFormJson(uri, {'id': '$graphId'}, apiKey: writeKey);
   }
 
   /// Fetches latest values for multiple feed IDs via /feed/fetch.json.
@@ -387,7 +535,7 @@ class EmoncmsApi {
       '/feed/fetch.json',
       {'ids': feedIds.join(',')},
     );
-    final decoded = await _getJson(uri);
+    final decoded = await _getJson(uri, apiKey: account.apiKey);
     if (decoded is! List) return {};
     final map = <int, double?>{};
     for (var i = 0; i < feedIds.length && i < decoded.length; i++) {
@@ -428,7 +576,7 @@ class EmoncmsApi {
       'limitinterval': '1',
     });
 
-    final decoded = await _getJson(uri);
+    final decoded = await _getJson(uri, apiKey: account.apiKey);
     if (decoded is! List) return [];
 
     final rawPoints = <FeedPoint>[];

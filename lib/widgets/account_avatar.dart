@@ -11,6 +11,7 @@ class AccountAvatar extends StatelessWidget {
     this.size = 40,
     this.isActive = false,
     this.useBoltDefault = false,
+    this.showGravatar = true,
     this.borderRadius,
   });
 
@@ -18,6 +19,7 @@ class AccountAvatar extends StatelessWidget {
   final double size;
   final bool isActive;
   final bool useBoltDefault;
+  final bool showGravatar;
   final BorderRadius? borderRadius;
 
   Widget _buildDefault(BuildContext context) {
@@ -53,7 +55,7 @@ class AccountAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final avatarUrl = account?.gravatarUrl;
+    final avatarUrl = showGravatar ? account?.gravatarUrl : null;
     final fallback = _buildDefault(context);
     if (avatarUrl == null) return fallback;
 

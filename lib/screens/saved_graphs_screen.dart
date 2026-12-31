@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/emoncms_extras.dart';
 import '../models/emoncms_feed.dart';
 import '../services/app_state.dart';
+import '../services/emoncms_api.dart';
 import '../widgets/stat_card.dart';
 import '../widgets/write_access_dialog.dart';
 import 'feed_graph_screen.dart';
@@ -230,7 +231,7 @@ class _SavedGraphsScreenState extends State<SavedGraphsScreen> {
     } catch (e) {
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to rename graph: $e')),
+        SnackBar(content: Text('Failed to rename graph: ${EmoncmsApi.sanitizeErrorMessage(e)}')),
       );
     }
   }
@@ -272,7 +273,7 @@ class _SavedGraphsScreenState extends State<SavedGraphsScreen> {
     } catch (e) {
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to delete graph: $e')),
+        SnackBar(content: Text('Failed to delete graph: ${EmoncmsApi.sanitizeErrorMessage(e)}')),
       );
     }
   }

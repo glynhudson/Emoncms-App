@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../services/app_state.dart';
 import 'account_avatar.dart';
+import 'menu_order_sheet.dart';
 
 /// Modern Material 3 left-hand hamburger navigation drawer with account switcher.
 class AppDrawer extends StatelessWidget {
@@ -14,17 +15,67 @@ class AppDrawer extends StatelessWidget {
   final AppState appState;
   final ValueChanged<AppDestination> onSelectDestination;
 
+  NavigationDrawerDestination _buildAppsDashboardsDestination(AppDestination dest) {
+    return switch (dest) {
+      AppDestination.myElectric => const NavigationDrawerDestination(
+          icon: Icon(Icons.electric_bolt_outlined),
+          selectedIcon: Icon(Icons.electric_bolt),
+          label: Text('My Electric'),
+        ),
+      AppDestination.myElectricFlow => const NavigationDrawerDestination(
+          icon: Icon(Icons.solar_power_outlined),
+          selectedIcon: Icon(Icons.solar_power),
+          label: Text('My Electric Flow'),
+        ),
+      AppDestination.myHeatpump => const NavigationDrawerDestination(
+          icon: Icon(Icons.heat_pump_outlined),
+          selectedIcon: Icon(Icons.heat_pump),
+          label: Text('My Heatpump'),
+        ),
+      AppDestination.apps => NavigationDrawerDestination(
+          icon: const Icon(Icons.apps_outlined),
+          selectedIcon: const Icon(Icons.apps),
+          label: Text(
+            appState.apps.isEmpty ? 'All Apps' : 'All Apps (${appState.apps.length})',
+          ),
+        ),
+      AppDestination.dashboards => NavigationDrawerDestination(
+          icon: const Icon(Icons.dashboard_outlined),
+          selectedIcon: const Icon(Icons.dashboard),
+          label: Text(
+            appState.dashboards.isEmpty
+                ? 'Dashboards'
+                : 'Dashboards (${appState.dashboards.length})',
+          ),
+        ),
+      _ => NavigationDrawerDestination(
+          icon: Icon(appsDashboardsIcon(dest)),
+          label: Text(appsDashboardsLabel(dest)),
+        ),
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final active = appState.activeAccount;
-    final selectedIndex = AppDestination.values.indexOf(appState.destination);
+    final orderedAppsAndDashboards = appState.appsDashboardsOrder;
+    final drawerDestinations = <AppDestination>[
+      ...orderedAppsAndDashboards,
+      AppDestination.allFeeds,
+      AppDestination.savedGraphs,
+      AppDestination.accounts,
+      AppDestination.settings,
+    ];
+    final selectedIndex = drawerDestinations.indexOf(appState.destination);
 
     return NavigationDrawer(
-      selectedIndex: selectedIndex,
+      selectedIndex: selectedIndex >= 0 ? selectedIndex : 0,
       onDestinationSelected: (index) {
         Navigator.of(context).pop();
-        onSelectDestination(AppDestination.values[index]);
+        if (index >= 0 && index < drawerDestinations.length) {
+          onSelectDestination(drawerDestinations[index]);
+        }
       },
       children: [
         Padding(
@@ -102,6 +153,7 @@ class AppDrawer extends StatelessWidget {
                                   account: a,
                                   size: 26,
                                   useBoltDefault: true,
+                                  showGravatar: appState.gravatarEnabled,
                                   borderRadius: BorderRadius.circular(7),
                                 ),
                                 const SizedBox(width: 10),
@@ -138,6 +190,7 @@ class AppDrawer extends StatelessWidget {
                           account: active,
                           size: 26,
                           useBoltDefault: true,
+                          showGravatar: appState.gravatarEnabled,
                           borderRadius: BorderRadius.circular(7),
                         ),
                         const SizedBox(width: 10),
@@ -166,46 +219,32 @@ class AppDrawer extends StatelessWidget {
         ),
         const Divider(indent: 16, endIndent: 16),
         Padding(
-          padding: const EdgeInsets.fromLTRB(28, 10, 16, 6),
-          child: Text(
-            'APPS & DASHBOARDS',
-            style: theme.textTheme.labelSmall?.copyWith(
-              letterSpacing: 1.1,
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
+          padding: const EdgeInsets.fromLTRB(28, 4, 12, 2),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'APPS & DASHBOARDS',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    letterSpacing: 1.1,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              IconButton(
+                icon: Icon(
+                  Icons.swap_vert,
+                  size: 18,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                tooltip: 'Customize menu order',
+                visualDensity: VisualDensity.compact,
+                onPressed: () => showMenuOrderSheet(context, appState),
+              ),
+            ],
           ),
         ),
-        const NavigationDrawerDestination(
-          icon: Icon(Icons.electric_bolt_outlined),
-          selectedIcon: Icon(Icons.electric_bolt),
-          label: Text('My Electric'),
-        ),
-        NavigationDrawerDestination(
-          icon: const Icon(Icons.apps_outlined),
-          selectedIcon: const Icon(Icons.apps),
-          label: Text(
-            appState.apps.isEmpty ? 'All Apps' : 'All Apps (${appState.apps.length})',
-          ),
-        ),
-        const NavigationDrawerDestination(
-          icon: Icon(Icons.solar_power_outlined),
-          selectedIcon: Icon(Icons.solar_power),
-          label: Text('My Electric Flow'),
-        ),
-        const NavigationDrawerDestination(
-          icon: Icon(Icons.heat_pump_outlined),
-          selectedIcon: Icon(Icons.heat_pump),
-          label: Text('My Heatpump'),
-        ),
-        NavigationDrawerDestination(
-          icon: const Icon(Icons.dashboard_outlined),
-          selectedIcon: const Icon(Icons.dashboard),
-          label: Text(
-            appState.dashboards.isEmpty
-                ? 'Dashboards'
-                : 'Dashboards (${appState.dashboards.length})',
-          ),
-        ),
+        ...orderedAppsAndDashboards.map(_buildAppsDashboardsDestination),
         const Divider(indent: 16, endIndent: 16),
         Padding(
           padding: const EdgeInsets.fromLTRB(28, 10, 16, 6),

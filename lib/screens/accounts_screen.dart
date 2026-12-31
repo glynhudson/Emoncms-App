@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/emoncms_account.dart';
 import '../services/app_state.dart';
+import '../services/emoncms_api.dart';
 import '../utils/gravatar.dart';
 import '../widgets/account_avatar.dart';
 import 'qr_scanner_screen.dart';
@@ -77,6 +78,7 @@ class AccountsScreen extends StatelessWidget {
                       account: account,
                       size: 42,
                       isActive: isActive,
+                      showGravatar: appState.gravatarEnabled,
                     ),
                     title: Row(
                       children: [
@@ -170,7 +172,15 @@ class AccountsScreen extends StatelessWidget {
       ),
     );
     if (confirmed == true) {
-      await appState.deleteAccount(account.id);
+      try {
+        await appState.deleteAccount(account.id);
+      } catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(EmoncmsApi.sanitizeErrorMessage(e))),
+          );
+        }
+      }
     }
   }
 }
@@ -207,6 +217,9 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
   late bool _useSsl;
   late String _currency;
   bool _obscurePassword = true;
+  bool _obscureReadKey = true;
+  bool _obscureWriteKey = true;
+  late bool _gravatarDisabled;
   bool _busy = false;
   String? _statusMessage;
   bool _statusSucceeded = false;
@@ -230,6 +243,7 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
     _gravatarEmailCtrl = TextEditingController();
     _unitCostCtrl = TextEditingController(text: (e?.unitCost ?? 0.25).toString());
     _useSsl = e?.useSsl ?? true;
+    _gravatarDisabled = e?.gravatarDisabled ?? false;
     _currency = e != null && _currencies.contains(e.currencySymbol) ? e.currencySymbol : '£';
   }
 
@@ -260,7 +274,18 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
             : 'Emoncms ${widget.appState.accounts.length + 1}');
     final rawWriteKey = (overrideWriteApiKey ?? _writeApiKeyCtrl.text).trim();
     final typedGravatar = GravatarHelper.hashFromAddress(_gravatarEmailCtrl.text);
-    final resolvedGravatar = typedGravatar ?? overrideGravatarHash ?? widget.existing?.gravatarHash;
+    final bool resolvedGravatarDisabled;
+    final String? resolvedGravatar;
+    if (typedGravatar != null) {
+      resolvedGravatarDisabled = false;
+      resolvedGravatar = typedGravatar;
+    } else if (_gravatarDisabled) {
+      resolvedGravatarDisabled = true;
+      resolvedGravatar = null;
+    } else {
+      resolvedGravatarDisabled = false;
+      resolvedGravatar = overrideGravatarHash ?? widget.existing?.gravatarHash;
+    }
     return EmoncmsAccount(
       id: widget.existing?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
       name: resolvedName,
@@ -268,6 +293,7 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
       apiKey: (overrideApiKey ?? _apiKeyCtrl.text).trim(),
       writeApiKey: rawWriteKey.isNotEmpty ? rawWriteKey : null,
       gravatarHash: resolvedGravatar,
+      gravatarDisabled: resolvedGravatarDisabled,
       useSsl: _useSsl,
       unitCost: double.tryParse(_unitCostCtrl.text.trim()) ?? 0.25,
       currencySymbol: _currency,
@@ -282,13 +308,18 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
     if (raw == null || !mounted) return;
     final parsed = EmoncmsAccount.parseQrCode(raw);
     if (parsed != null) {
+      final scheme = parsed.useSsl ? 'https' : 'http';
+      final isInsecureRemote = !parsed.useSsl && !parsed.isLocalHost;
       setState(() {
         _loginMethod = _LoginMethod.apiKey;
         _hostCtrl.text = parsed.host;
         _apiKeyCtrl.text = parsed.apiKey;
         _useSsl = parsed.useSsl;
-        _statusSucceeded = true;
-        _statusMessage = 'Filled server URL and API key from QR code.';
+        _statusSucceeded = !isInsecureRemote;
+        _statusMessage = isInsecureRemote
+            ? 'Warning: QR code points to $scheme://${parsed.host} over unencrypted HTTP. '
+                'Verify you trust this server and enable HTTPS before saving.'
+            : 'Filled $scheme://${parsed.host} and API key from QR code. Review before saving.';
       });
     } else {
       setState(() {
@@ -298,30 +329,75 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
     }
   }
 
+  Future<bool> _confirmInsecureHttpAction({required bool sendingPassword}) async {
+    final host = EmoncmsAccount.normalizeHostString(_hostCtrl.text);
+    final isLocal = EmoncmsAccount.isLocalNetworkHost(host);
+    final detail = sendingPassword
+        ? (isLocal
+            ? 'You are signing in to http://$host over unencrypted HTTP. Your password and API keys will be transmitted in plaintext on your local network.'
+            : 'WARNING: You are signing in to http://$host over unencrypted HTTP on a non-local host. Your password and API keys could be intercepted.')
+        : 'WARNING: http://$host is a non-local server with HTTPS disabled. Your API key and energy data will be sent unencrypted.';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Unencrypted HTTP Connection'),
+        content: Text(detail),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Continue Anyway'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
   Future<void> _signInWithCredentials() async {
     if (!_formKey.currentState!.validate()) return;
+    final host = _hostCtrl.text.trim();
+    if (!_useSsl) {
+      if (EmoncmsAccount.isEmoncmsOrgHost(host)) {
+        setState(() {
+          _statusSucceeded = false;
+          _statusMessage = 'HTTPS is required for emoncms.org.';
+        });
+        return;
+      }
+      final confirmed = await _confirmInsecureHttpAction(sendingPassword: true);
+      if (!confirmed || !mounted) return;
+    }
+
     setState(() {
       _busy = true;
       _statusMessage = null;
     });
     try {
+      final typedGravatar = GravatarHelper.hashFromAddress(_gravatarEmailCtrl.text);
+      final shouldFetchGravatar =
+          widget.appState.gravatarEnabled && (typedGravatar != null || !_gravatarDisabled);
       final auth = await widget.appState.api.authenticate(
-        host: _hostCtrl.text.trim(),
+        host: host,
         useSsl: _useSsl,
         username: _usernameCtrl.text.trim(),
         password: _passwordCtrl.text,
+        fetchGravatar: shouldFetchGravatar,
       );
 
       final isFirst = widget.appState.accounts.isEmpty;
       final account = _buildDraft(
         overrideApiKey: auth.readApiKey,
         overrideWriteApiKey: auth.writeApiKey,
-        overrideGravatarHash: auth.gravatarHash,
+        overrideGravatarHash: shouldFetchGravatar ? auth.gravatarHash : null,
         fallbackName: _usernameCtrl.text.trim(),
       );
       await widget.appState.saveAccount(account);
       if (isFirst) {
-        widget.appState.setDestination(AppDestination.myElectric, recordHistory: false);
+        widget.appState.setDestination(widget.appState.initialDestination, recordHistory: false);
       }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -338,7 +414,7 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
       if (!mounted) return;
       setState(() {
         _statusSucceeded = false;
-        _statusMessage = e.toString();
+        _statusMessage = EmoncmsApi.sanitizeErrorMessage(e);
       });
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -362,7 +438,7 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
       if (!mounted) return;
       setState(() {
         _statusSucceeded = false;
-        _statusMessage = e.toString();
+        _statusMessage = EmoncmsApi.sanitizeErrorMessage(e);
       });
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -371,20 +447,51 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
 
   Future<void> _saveApiKeyAccount() async {
     if (!_formKey.currentState!.validate()) return;
-    final account = _buildDraft();
-    final isFirst = widget.appState.accounts.isEmpty;
-    await widget.appState.saveAccount(account);
-    if (isFirst) {
-      widget.appState.setDestination(AppDestination.myElectric, recordHistory: false);
+    final host = _hostCtrl.text.trim();
+    if (!_useSsl) {
+      if (EmoncmsAccount.isEmoncmsOrgHost(host)) {
+        setState(() {
+          _statusSucceeded = false;
+          _statusMessage = 'HTTPS is required for emoncms.org.';
+        });
+        return;
+      }
+      if (!EmoncmsAccount.isLocalNetworkHost(host)) {
+        final confirmed = await _confirmInsecureHttpAction(sendingPassword: false);
+        if (!confirmed || !mounted) return;
+      }
     }
-    if (mounted) {
-      Navigator.of(context).pop();
+    setState(() {
+      _busy = true;
+      _statusMessage = null;
+    });
+    try {
+      final account = _buildDraft();
+      final isFirst = widget.appState.accounts.isEmpty;
+      await widget.appState.saveAccount(account);
+      if (isFirst) {
+        widget.appState.setDestination(widget.appState.initialDestination, recordHistory: false);
+      }
+      if (mounted) {
+        Navigator.of(context).pop();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _statusSucceeded = false;
+        _statusMessage = EmoncmsApi.sanitizeErrorMessage(e);
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final isCredentials = _loginMethod == _LoginMethod.credentials;
+    final hasLinkedGravatar =
+        !_gravatarDisabled && widget.existing?.gravatarHash != null;
+    final hostIsLocal = EmoncmsAccount.isLocalNetworkHost(_hostCtrl.text);
 
     return Scaffold(
       appBar: AppBar(
@@ -420,6 +527,8 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
             TextFormField(
               controller: _hostCtrl,
               keyboardType: TextInputType.url,
+              autocorrect: false,
+              onChanged: (_) => setState(() {}),
               decoration: const InputDecoration(
                 labelText: 'Emoncms Server Host',
                 hintText: 'emoncms.org or 192.168.1.50/emoncms',
@@ -427,21 +536,53 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
                 prefixIcon: Icon(Icons.dns_outlined),
                 border: OutlineInputBorder(),
               ),
-              validator: (v) => (v == null || v.trim().isEmpty) ? 'Enter server host' : null,
+              validator: EmoncmsAccount.validateHost,
             ),
             const SizedBox(height: 6),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Use HTTPS (SSL)'),
-              subtitle: const Text('Enable for emoncms.org; disable for local HTTP emonPi'),
+              subtitle: const Text('Required for emoncms.org; disable only for local HTTP emonPi'),
               value: _useSsl,
               onChanged: (v) => setState(() => _useSsl = v),
             ),
+            if (!_useSsl) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: (hostIsLocal ? Colors.amber : Colors.red).withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: hostIsLocal ? Colors.amber : Colors.redAccent,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      color: hostIsLocal ? Colors.amber : Colors.redAccent,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        hostIsLocal
+                            ? 'HTTP is unencrypted. Only use on a trusted local network.'
+                            : 'Warning: HTTP is disabled for emoncms.org and unsafe on public servers. Enable HTTPS.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 8),
             if (isCredentials) ...[
               TextFormField(
                 controller: _usernameCtrl,
                 textInputAction: TextInputAction.next,
+                autocorrect: false,
                 autofillHints: const [AutofillHints.username],
                 decoration: const InputDecoration(
                   labelText: 'Username',
@@ -455,6 +596,8 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
               TextFormField(
                 controller: _passwordCtrl,
                 obscureText: _obscurePassword,
+                autocorrect: false,
+                enableSuggestions: false,
                 autofillHints: const [AutofillHints.password],
                 decoration: InputDecoration(
                   labelText: 'Password',
@@ -482,13 +625,24 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
               TextFormField(
                 controller: _gravatarEmailCtrl,
                 keyboardType: TextInputType.emailAddress,
+                autocorrect: false,
                 decoration: InputDecoration(
                   labelText: 'Gravatar Email (optional)',
-                  hintText: widget.existing?.gravatarHash != null
+                  hintText: hasLinkedGravatar
                       ? 'Gravatar linked (enter new email to replace)'
                       : 'Leave blank to auto-detect from Emoncms',
                   helperText: 'Used only as a SHA-256 hash to display your account avatar',
                   prefixIcon: const Icon(Icons.account_circle_outlined),
+                  suffixIcon: hasLinkedGravatar
+                      ? IconButton(
+                          icon: const Icon(Icons.clear),
+                          tooltip: 'Remove linked Gravatar',
+                          onPressed: () => setState(() {
+                            _gravatarDisabled = true;
+                            _gravatarEmailCtrl.clear();
+                          }),
+                        )
+                      : null,
                   border: const OutlineInputBorder(),
                 ),
               ),
@@ -535,36 +689,63 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
               const SizedBox(height: 14),
               TextFormField(
                 controller: _apiKeyCtrl,
-                decoration: const InputDecoration(
+                obscureText: _obscureReadKey,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: InputDecoration(
                   labelText: 'Read API Key',
                   hintText: '32-character Read API key',
-                  prefixIcon: Icon(Icons.key_outlined),
-                  border: OutlineInputBorder(),
+                  prefixIcon: const Icon(Icons.key_outlined),
+                  suffixIcon: IconButton(
+                    icon: Icon(_obscureReadKey ? Icons.visibility : Icons.visibility_off),
+                    tooltip: _obscureReadKey ? 'Show key' : 'Hide key',
+                    onPressed: () => setState(() => _obscureReadKey = !_obscureReadKey),
+                  ),
+                  border: const OutlineInputBorder(),
                 ),
                 validator: (v) => (v == null || v.trim().isEmpty) ? 'Enter Read API key' : null,
               ),
               const SizedBox(height: 14),
               TextFormField(
                 controller: _writeApiKeyCtrl,
-                decoration: const InputDecoration(
+                obscureText: _obscureWriteKey,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: InputDecoration(
                   labelText: 'Read-Write API Key (optional)',
                   hintText: '32-character Read & Write API key',
                   helperText: 'Optional: required to save, rename, or delete graphs',
-                  prefixIcon: Icon(Icons.vpn_key_outlined),
-                  border: OutlineInputBorder(),
+                  prefixIcon: const Icon(Icons.vpn_key_outlined),
+                  suffixIcon: IconButton(
+                    icon: Icon(_obscureWriteKey ? Icons.visibility : Icons.visibility_off),
+                    tooltip: _obscureWriteKey ? 'Show key' : 'Hide key',
+                    onPressed: () => setState(() => _obscureWriteKey = !_obscureWriteKey),
+                  ),
+                  border: const OutlineInputBorder(),
                 ),
               ),
               const SizedBox(height: 14),
               TextFormField(
                 controller: _gravatarEmailCtrl,
                 keyboardType: TextInputType.emailAddress,
+                autocorrect: false,
                 decoration: InputDecoration(
                   labelText: 'Gravatar Email (optional)',
-                  hintText: widget.existing?.gravatarHash != null
+                  hintText: hasLinkedGravatar
                       ? 'Gravatar linked (enter new email to replace)'
                       : 'Email linked to your Emoncms Gravatar',
                   helperText: 'Used only as a SHA-256 hash to display your account avatar',
                   prefixIcon: const Icon(Icons.account_circle_outlined),
+                  suffixIcon: hasLinkedGravatar
+                      ? IconButton(
+                          icon: const Icon(Icons.clear),
+                          tooltip: 'Remove linked Gravatar',
+                          onPressed: () => setState(() {
+                            _gravatarDisabled = true;
+                            _gravatarEmailCtrl.clear();
+                          }),
+                        )
+                      : null,
                   border: const OutlineInputBorder(),
                 ),
               ),

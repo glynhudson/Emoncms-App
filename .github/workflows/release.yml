@@ -7,31 +7,40 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v3.4.0)'
+        description: 'Release tag (e.g. v3.5.0)'
         required: true
-        default: 'v3.4.0'
+        default: 'v3.5.0'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   publish-release:
     name: Create Release & Attach Play Store Screenshots
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       tag: ${{ steps.resolve_tag.outputs.tag }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Resolve release tag
+      - name: Resolve and validate release tag
         id: resolve_tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.tag }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
           else
             TAG="${GITHUB_REF_NAME}"
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]; then
+            echo "::error::Invalid release tag format: $TAG"
+            exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
@@ -50,16 +59,17 @@ jobs:
           ## Emoncms App Release
 
           ### Highlights
+          - **Security Hardening**: Hardware-backed Android Keystore (AES-256-GCM) & iOS Keychain API key storage, `Authorization: Bearer` API authentication, sanitized error messages, restricted WebView navigation, disabled Android Auto Backup, non-exported widget refresh receiver, R8 code/resource shrinking, and HTTPS enforcement for `emoncms.org`.
+          - **Customizable Menu Order & Startup Screen**: Reorder Apps & Dashboards in the burger menu; the top item opens first on app startup.
+          - **Feed Tags on Native Graphs**: Optional toggle to display feed tags alongside feed names in graph legends, tooltips, and summary cards.
+          - **Gravatar Account Avatars**: Optional Gravatar support for multi-account switching with a privacy toggle in Settings.
           - **Android Home Screen Widgets**: Compact **Single Feed** (2×1) and **Multi-Feed Summary** (4×2, up to 6 feeds) widgets with searchable picker, tap-to-refresh, and auto-sync.
-          - **Unobstructed Full Screen Mode**: Auto-enables Keep Screen On, hides all bars/buttons, and exits via swipe down from top or Back.
-          - **All Emoncms Apps & Dashboards via WebView**: Embedded chrome-free WebViews (`embed=1`) with automatic `Theme/css/svg-icons.css` icon restoration.
-          - **Native Saved Graph Management**: Create, view, update, rename, and delete Saved Graphs natively with on-demand Read-Write key or password upgrade.
-          - **In-App Back Navigation & Release Keystore Signing**: Natural Android Back history stack and Gradle/CI release signing for Play Store continuity (`org.emoncms.myapps`).
+          - **Unobstructed Full Screen Mode & Saved Graphs**: Swipe-down exit with automatic Keep Screen On, embedded chrome-free Emoncms Apps/Dashboards, and native Saved Graph CRUD.
 
           ### Attached Assets
-          - `Emoncms_Play_Store_Screenshots.zip` — Complete Google Play Store graphics package (Feature Graphic `1024×500`, 8 framed `1080×1920` screenshots, and 8 raw `1080×1920` screenshots)
+          - `Emoncms_Play_Store_Screenshots.zip` — Complete Google Play Store graphics package (Feature Graphic `1024×500`, framed & raw `1080×1920` screenshots)
           - `feature_graphic_1024x500.png` & framed `1080×1920` PNG screenshots
-          - `Emoncms-App-<version>.apk` & `Emoncms-App-<version>.aab` (attached automatically once Android build completes)
+          - `Emoncms-App-<version>.apk` & `Emoncms-App-<version>.aab` (release-signed, attached automatically once Android build completes)
           EOF
           )
 
@@ -82,19 +92,21 @@ jobs:
     name: Build & Attach Android APK / AAB
     needs: publish-release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: 21
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           channel: stable
           cache: true
@@ -107,24 +119,25 @@ jobs:
           flutter analyze
           flutter test
 
-      - name: Configure Android Release Signing (if GitHub Secrets are set)
+      - name: Configure Android Release Signing (required for Releases)
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && \
-             [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && \
-             [ -n "$ANDROID_KEY_ALIAS" ] && \
-             [ -n "$ANDROID_KEY_PASSWORD" ]; then
-            KEYSTORE_FILE="${{ github.workspace }}/android/release-keystore.jks"
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE"
-            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
-            echo "Release signing configured from GitHub Secrets."
-          else
-            echo "Release signing secrets not fully configured; falling back to debug signing."
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || \
+             [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || \
+             [ -z "$ANDROID_KEY_ALIAS" ] || \
+             [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Release signing secrets (ANDROID_KEYSTORE_*) are required to publish a signed release."
+            exit 1
           fi
+          umask 077
+          KEYSTORE_FILE="${RUNNER_TEMP}/release-keystore.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE"
+          echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+          echo "Release signing configured from GitHub Secrets."
 
       - name: Build Android APK & App Bundle
         env:
@@ -135,9 +148,63 @@ jobs:
           flutter build apk --release
           flutter build appbundle --release
 
+      - name: Verify APK & AAB release signatures
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          APK_PATH="build/app/outputs/flutter-apk/app-release.apk"
+          AAB_PATH="build/app/outputs/bundle/release/app-release.aab"
+
+          EXPECTED_SHA256=$(keytool -list -v \
+            -keystore "$ANDROID_KEYSTORE_PATH" \
+            -alias "$ANDROID_KEY_ALIAS" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            | awk -F'SHA256:[[:space:]]*' '/^[[:space:]]*SHA256:/ {gsub(/[^0-9a-fA-F]/, "", $2); print tolower($2); exit}')
+          if [ ${#EXPECTED_SHA256} -ne 64 ]; then
+            echo "::error::Failed to read expected SHA-256 certificate fingerprint from release keystore."
+            exit 1
+          fi
+
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER=$(find "$SDK_DIR/build-tools" -maxdepth 2 -type f -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under $SDK_DIR/build-tools."
+            exit 1
+          fi
+
+          APK_CERT_INFO=$("$APKSIGNER" verify --print-certs "$APK_PATH")
+          if echo "$APK_CERT_INFO" | grep -qi "CN=Android Debug"; then
+            echo "::error::$APK_PATH is signed with the Android Debug certificate."
+            exit 1
+          fi
+          APK_SHA256=$(echo "$APK_CERT_INFO" | awk -F'SHA-256 digest:[[:space:]]*' '/Signer #1 certificate SHA-256 digest:/ {gsub(/[^0-9a-fA-F]/, "", $2); print tolower($2); exit}')
+          if [ -z "$APK_SHA256" ] || [ "$APK_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::$APK_PATH signing certificate SHA-256 ($APK_SHA256) does not match release keystore ($EXPECTED_SHA256)."
+            exit 1
+          fi
+
+          jarsigner -verify -strict \
+            -keystore "$ANDROID_KEYSTORE_PATH" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            "$AAB_PATH"
+          AAB_CERT_INFO=$(keytool -printcert -jarfile "$AAB_PATH")
+          if echo "$AAB_CERT_INFO" | grep -qiE "Not a signed jar file|CN=Android Debug"; then
+            echo "::error::$AAB_PATH is unsigned or signed with the Android Debug certificate."
+            exit 1
+          fi
+          AAB_SHA256=$(echo "$AAB_CERT_INFO" | awk -F'SHA256:[[:space:]]*' '/^[[:space:]]*SHA256:/ {gsub(/[^0-9a-fA-F]/, "", $2); print tolower($2); exit}')
+          if [ -z "$AAB_SHA256" ] || [ "$AAB_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::$AAB_PATH signing certificate SHA-256 ($AAB_SHA256) does not match release keystore ($EXPECTED_SHA256)."
+            exit 1
+          fi
+
+          echo "Verified APK and AAB signatures match release keystore SHA-256 ($EXPECTED_SHA256)."
+
       - name: Clean up decoded keystore
         if: always()
-        run: rm -f "${{ github.workspace }}/android/release-keystore.jks"
+        run: rm -f "${RUNNER_TEMP}/release-keystore.jks"
 
       - name: Attach APK & AAB to GitHub Release
         env:

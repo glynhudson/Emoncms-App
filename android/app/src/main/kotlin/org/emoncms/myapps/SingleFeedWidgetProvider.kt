@@ -6,25 +6,31 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
+import android.util.Log
 import android.widget.RemoteViews
-import java.util.concurrent.Executors
 
 /**
  * Compact resizable 2x1 Android home screen widget displaying a single live Emoncms feed value.
  */
 class SingleFeedWidgetProvider : AppWidgetProvider() {
     companion object {
-        const val ACTION_REFRESH = "org.emoncms.myapps.SINGLE_WIDGET_REFRESH"
-        private val executor = Executors.newSingleThreadExecutor()
+        private const val TAG = "EmoncmsSingleWidget"
 
-        fun refreshAll(context: Context) {
+        fun refreshAll(context: Context, excludeAccountId: String? = null) {
             val manager = AppWidgetManager.getInstance(context)
             val ids = manager.getAppWidgetIds(
                 ComponentName(context, SingleFeedWidgetProvider::class.java)
             )
             if (ids.isEmpty()) return
-            executor.execute {
-                for (id in ids) {
+            for (id in ids) {
+                EmoncmsWidgetStore.refreshExecutor.execute {
+                    if (excludeAccountId != null) {
+                        val existing = EmoncmsWidgetStore.loadSingleConfig(context, id)
+                        if (existing != null && existing.accountId == excludeAccountId) {
+                            return@execute
+                        }
+                    }
                     refreshSingleWidgetSync(context, manager, id)
                 }
             }
@@ -59,9 +65,9 @@ class SingleFeedWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.widget_single_root, openPending)
 
-            // Tap refresh icon -> instant live refresh
-            val refreshIntent = Intent(context, SingleFeedWidgetProvider::class.java).apply {
-                action = ACTION_REFRESH
+            // Tap refresh icon -> instant live refresh via non-exported receiver
+            val refreshIntent = Intent(context, WidgetRefreshReceiver::class.java).apply {
+                action = WidgetRefreshReceiver.ACTION_REFRESH_SINGLE
                 putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
             }
             val refreshPending = PendingIntent.getBroadcast(
@@ -80,38 +86,66 @@ class SingleFeedWidgetProvider : AppWidgetProvider() {
             manager: AppWidgetManager,
             appWidgetId: Int,
         ) {
-            val config = EmoncmsWidgetStore.loadSingleConfig(context, appWidgetId) ?: return
-            if (config.feedId <= 0) return
+            synchronized(EmoncmsWidgetStore.widgetLock(appWidgetId)) {
+                val config = EmoncmsWidgetStore.loadSingleConfig(context, appWidgetId) ?: return@synchronized
+                if (config.feedId <= 0) return@synchronized
 
-            updateWidgetViews(context, manager, appWidgetId, config, statusOverride = "Updating…")
-            try {
-                val (baseUrl, apiKey) = EmoncmsWidgetStore.resolveCredentials(
-                    context,
-                    config.accountId,
-                    config.baseUrl,
-                    config.apiKey,
-                )
-                if (baseUrl.isBlank() || apiKey.isBlank()) {
-                    updateWidgetViews(context, manager, appWidgetId, config, statusOverride = "Check account")
-                    return
+                val generation = EmoncmsWidgetStore.currentAccountGeneration(config.accountId)
+                val creds = EmoncmsWidgetStore.resolveCredentials(context, config.accountId)
+                if (creds == null) {
+                    EmoncmsWidgetStore.clearWidgetsForAccount(context, config.accountId)
+                    return@synchronized
                 }
-                val values = EmoncmsWidgetApi.fetchLatestValues(baseUrl, apiKey, listOf(config.feedId))
-                val updated = config.copy(
-                    baseUrl = baseUrl,
-                    apiKey = apiKey,
-                    lastValue = values[config.feedId] ?: config.lastValue,
-                    lastUpdatedMs = System.currentTimeMillis(),
-                )
-                EmoncmsWidgetStore.saveSingleConfig(context, updated)
-                updateWidgetViews(context, manager, appWidgetId, updated)
-            } catch (_: Exception) {
-                updateWidgetViews(
-                    context,
-                    manager,
-                    appWidgetId,
-                    config,
-                    statusOverride = "Offline • ${EmoncmsWidgetStore.formatUpdatedTime(config.lastUpdatedMs)}",
-                )
+
+                if (!EmoncmsWidgetStore.commitWidgetUpdateIfValid(
+                        context,
+                        config.accountId,
+                        generation,
+                    ) {
+                        updateWidgetViews(context, manager, appWidgetId, config, statusOverride = "Updating…")
+                    }
+                ) {
+                    return@synchronized
+                }
+                try {
+                    val (baseUrl, apiKey) = creds
+                    val values = EmoncmsWidgetApi.fetchLatestValues(baseUrl, apiKey, listOf(config.feedId))
+                    EmoncmsWidgetStore.commitWidgetUpdateIfValid(
+                        context,
+                        config.accountId,
+                        generation,
+                    ) {
+                        val latest = EmoncmsWidgetStore.loadSingleConfig(context, appWidgetId) ?: config
+                        val updated = latest.copy(
+                            lastValue = values[latest.feedId] ?: latest.lastValue,
+                            lastUpdatedMs = System.currentTimeMillis(),
+                        )
+                        EmoncmsWidgetStore.saveSingleConfig(context, updated)
+                        updateWidgetViews(context, manager, appWidgetId, updated)
+                    }
+                } catch (e: Exception) {
+                    val errorLabel = EmoncmsWidgetApi.classifyError(e)
+                    Log.w(TAG, "Widget $appWidgetId refresh failed: $errorLabel (${e.javaClass.simpleName})")
+                    EmoncmsWidgetStore.commitWidgetUpdateIfValid(
+                        context,
+                        config.accountId,
+                        generation,
+                    ) {
+                        val latest = EmoncmsWidgetStore.loadSingleConfig(context, appWidgetId) ?: config
+                        // If a concurrent refresh (e.g., in-app sync) already succeeded, do not overwrite it with an error.
+                        if (latest.lastUpdatedMs > config.lastUpdatedMs) {
+                            updateWidgetViews(context, manager, appWidgetId, latest)
+                        } else {
+                            updateWidgetViews(
+                                context,
+                                manager,
+                                appWidgetId,
+                                latest,
+                                statusOverride = "$errorLabel • ${EmoncmsWidgetStore.formatUpdatedTime(latest.lastUpdatedMs)}",
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -121,44 +155,24 @@ class SingleFeedWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
     ) {
+        if (appWidgetIds.isEmpty()) return
         val pendingResult = goAsync()
-        executor.execute {
-            try {
-                for (id in appWidgetIds) {
-                    refreshSingleWidgetSync(context, appWidgetManager, id)
-                }
-            } finally {
-                pendingResult.finish()
-            }
-        }
+        EmoncmsWidgetStore.runWithPendingResult(
+            pendingResult,
+            appWidgetIds.map { id ->
+                { refreshSingleWidgetSync(context, appWidgetManager, id) }
+            },
+        )
     }
 
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        if (intent.action == ACTION_REFRESH) {
-            val appWidgetId = intent.getIntExtra(
-                AppWidgetManager.EXTRA_APPWIDGET_ID,
-                AppWidgetManager.INVALID_APPWIDGET_ID,
-            )
-            val manager = AppWidgetManager.getInstance(context)
-            val pendingResult = goAsync()
-            executor.execute {
-                try {
-                    if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                        refreshSingleWidgetSync(context, manager, appWidgetId)
-                    } else {
-                        val ids = manager.getAppWidgetIds(
-                            ComponentName(context, SingleFeedWidgetProvider::class.java)
-                        )
-                        for (id in ids) {
-                            refreshSingleWidgetSync(context, manager, id)
-                        }
-                    }
-                } finally {
-                    pendingResult.finish()
-                }
-            }
-        }
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle,
+    ) {
+        val config = EmoncmsWidgetStore.loadSingleConfig(context, appWidgetId) ?: return
+        updateWidgetViews(context, appWidgetManager, appWidgetId, config)
     }
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {

@@ -138,7 +138,7 @@ class _MyElectricScreenState extends State<MyElectricScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = EmoncmsApi.sanitizeErrorMessage(e);
         _loading = false;
       });
     }
@@ -273,9 +273,11 @@ class _MyElectricScreenState extends State<MyElectricScreen> {
                   TimeSeriesChart(
                     height: 220,
                     showLegend: false,
+                    showFeedTag: widget.appState.showFeedTagOnGraphs,
                     series: [
                       ChartSeries(
                         label: powerFeed?.name ?? 'Power',
+                        tag: powerFeed?.tag ?? '',
                         unit: 'W',
                         color: const Color(0xFF3399FF),
                         points: _powerHistory,

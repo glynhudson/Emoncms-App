@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../services/app_state.dart';
+import '../services/emoncms_api.dart';
 
 enum _UpgradeMethod { credentials, writeApiKey }
 
@@ -52,6 +53,7 @@ class _WriteAccessSheetState extends State<_WriteAccessSheet> {
   final _passwordCtrl = TextEditingController();
   final _writeKeyCtrl = TextEditingController();
   bool _obscurePassword = true;
+  bool _obscureWriteKey = true;
   bool _busy = false;
   String? _error;
 
@@ -61,6 +63,33 @@ class _WriteAccessSheetState extends State<_WriteAccessSheet> {
     _passwordCtrl.dispose();
     _writeKeyCtrl.dispose();
     super.dispose();
+  }
+
+  Future<bool> _confirmCleartextLogin(String baseUrl, bool isLocalHost) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Unencrypted HTTP Connection'),
+        content: Text(
+          isLocalHost
+              ? 'This account connects to $baseUrl over unencrypted HTTP. '
+                  'Your password and Read-Write API key will be transmitted in plaintext on your local network. Continue?'
+              : 'WARNING: $baseUrl uses unencrypted HTTP over a non-local host. '
+                  'Sending your password over HTTP exposes it to eavesdropping. Enable HTTPS in Accounts & Setup instead, or confirm to proceed anyway.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Continue'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
   }
 
   Future<void> _submitCredentials() async {
@@ -73,34 +102,47 @@ class _WriteAccessSheetState extends State<_WriteAccessSheet> {
       return;
     }
 
+    if (!account.useSsl) {
+      if (account.isEmoncmsOrg) {
+        setState(() => _error = 'HTTPS is required for emoncms.org. Enable HTTPS in Accounts & Setup.');
+        return;
+      }
+      final ok = await _confirmCleartextLogin(account.baseUrl, account.isLocalHost);
+      if (!ok || !mounted) return;
+    }
+
     setState(() {
       _busy = true;
       _error = null;
     });
 
     try {
+      final shouldFetchGravatar =
+          widget.appState.gravatarEnabled && !account.gravatarDisabled;
       final auth = await widget.appState.api.authenticate(
         host: account.normalizedHost,
         useSsl: account.useSsl,
         username: username,
         password: password,
+        fetchGravatar: shouldFetchGravatar,
       );
       final writeKey = auth.writeApiKey?.trim() ?? '';
       if (writeKey.isEmpty) {
-        throw Exception('This Emoncms user does not have a Read-Write API key.');
+        throw const EmoncmsApiException('This Emoncms user does not have a Read-Write API key.');
       }
       await widget.appState.saveAccount(
         account.copyWith(
           apiKey: auth.readApiKey.isNotEmpty ? auth.readApiKey : account.apiKey,
           writeApiKey: writeKey,
-          gravatarHash: auth.gravatarHash ?? account.gravatarHash,
+          gravatarHash: shouldFetchGravatar ? (auth.gravatarHash ?? account.gravatarHash) : null,
+          clearGravatarHash: account.gravatarDisabled,
         ),
       );
       if (!mounted) return;
       Navigator.of(context).pop(true);
     } catch (e) {
       if (!mounted) return;
-      setState(() => _error = e.toString());
+      setState(() => _error = EmoncmsApi.sanitizeErrorMessage(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -128,7 +170,7 @@ class _WriteAccessSheetState extends State<_WriteAccessSheet> {
       Navigator.of(context).pop(true);
     } catch (e) {
       if (!mounted) return;
-      setState(() => _error = 'Could not verify API key: $e');
+      setState(() => _error = 'Could not verify API key: ${EmoncmsApi.sanitizeErrorMessage(e)}');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -138,6 +180,7 @@ class _WriteAccessSheetState extends State<_WriteAccessSheet> {
   Widget build(BuildContext context) {
     final account = widget.appState.activeAccount;
     final isCreds = _method == _UpgradeMethod.credentials;
+    final isInsecureHttp = account != null && !account.useSsl;
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -171,12 +214,35 @@ class _WriteAccessSheetState extends State<_WriteAccessSheet> {
             ),
             const SizedBox(height: 6),
             Text(
-              'To ${widget.actionDescription} on ${account?.normalizedHost ?? 'Emoncms'}, '
+              'To ${widget.actionDescription} on ${account?.baseUrl ?? 'Emoncms'}, '
               'sign in with your Emoncms password or provide a Read-Write API key.',
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
             ),
+            if (isInsecureHttp) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.amber.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.amber),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.warning_amber_rounded, color: Colors.amber, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'This account uses unencrypted HTTP. Credentials sent here are not protected by TLS.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 16),
             SegmentedButton<_UpgradeMethod>(
               segments: const [
@@ -204,6 +270,7 @@ class _WriteAccessSheetState extends State<_WriteAccessSheet> {
               TextField(
                 controller: _usernameCtrl,
                 textInputAction: TextInputAction.next,
+                autocorrect: false,
                 autofillHints: const [AutofillHints.username],
                 decoration: const InputDecoration(
                   labelText: 'Emoncms Username',
@@ -215,6 +282,8 @@ class _WriteAccessSheetState extends State<_WriteAccessSheet> {
               TextField(
                 controller: _passwordCtrl,
                 obscureText: _obscurePassword,
+                autocorrect: false,
+                enableSuggestions: false,
                 autofillHints: const [AutofillHints.password],
                 onSubmitted: (_) => _busy ? null : _submitCredentials(),
                 decoration: InputDecoration(
@@ -246,13 +315,21 @@ class _WriteAccessSheetState extends State<_WriteAccessSheet> {
             ] else ...[
               TextField(
                 controller: _writeKeyCtrl,
+                obscureText: _obscureWriteKey,
+                autocorrect: false,
+                enableSuggestions: false,
                 onSubmitted: (_) => _busy ? null : _submitWriteKey(),
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: 'Read-Write API Key',
                   hintText: '32-character Read & Write API key',
                   helperText: 'Found under Emoncms → Setup → My Account',
-                  prefixIcon: Icon(Icons.vpn_key_outlined),
-                  border: OutlineInputBorder(),
+                  prefixIcon: const Icon(Icons.vpn_key_outlined),
+                  suffixIcon: IconButton(
+                    icon: Icon(_obscureWriteKey ? Icons.visibility : Icons.visibility_off),
+                    tooltip: _obscureWriteKey ? 'Show key' : 'Hide key',
+                    onPressed: () => setState(() => _obscureWriteKey = !_obscureWriteKey),
+                  ),
+                  border: const OutlineInputBorder(),
                 ),
               ),
               const SizedBox(height: 16),
