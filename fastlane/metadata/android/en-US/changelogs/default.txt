@@ -1,7 +1,7 @@
-Complete redesign of the Emoncms App (Open Beta v3.4.2):
-• New hamburger menu with Emoncms logo & instant multi-account switching (Gravatar support)
-• Open any Emoncms App (MyElectricFlow, MyHeatpump & more) and Dashboards
-• Native multi-feed live graphing & Saved Graphs (create, rename & delete)
-• Sign in with username & password, API key, or QR code
+Emoncms App Open Beta (v3.5.0):
+• Live Emoncms Apps (MyElectricFlow, MyHeatpump & more) and Dashboards
+• Customizable menu order — top item opens automatically at startup
+• Native multi-feed graphing with optional feed tags & Saved Graphs CRUD
 • Android Home Screen Widgets (Single Feed & 6-Feed Summary)
+• Multiple accounts with Gravatar avatars & hardware-backed Keystore security
 • Full Screen mode with Keep Screen On (swipe down from top to exit)

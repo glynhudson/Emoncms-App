@@ -1,10 +1,13 @@
 name: Publish to Google Play
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       track:
-        description: 'Google Play testing track (beta = Open testing)'
+        description: 'Google Play testing track (beta = Open Beta)'
         type: choice
         required: true
         default: 'beta'
@@ -46,10 +49,48 @@ concurrency:
 
 jobs:
   publish-play-store:
-    name: Build Signed AAB & Publish to Google Play (${{ inputs.track }})
+    name: Build Signed AAB & Publish to Google Play (${{ inputs.track || 'beta' }})
     runs-on: ubuntu-latest
 
     steps:
+      - name: Resolve publish settings
+        id: resolve_settings
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TRACK: ${{ inputs.track }}
+          INPUT_RELEASE_STATUS: ${{ inputs.release_status }}
+          INPUT_UPLOAD_METADATA: ${{ inputs.upload_metadata }}
+          INPUT_VALIDATE_ONLY: ${{ inputs.validate_only }}
+          INPUT_CHANGES_NOT_SENT_FOR_REVIEW: ${{ inputs.changes_not_sent_for_review }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            if ! [[ "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]; then
+              echo "::error::Invalid release tag format: $REF_NAME"
+              exit 1
+            fi
+            TRACK="beta"
+            RELEASE_STATUS="completed"
+            UPLOAD_METADATA="true"
+            VALIDATE_ONLY="false"
+            CHANGES_NOT_SENT_FOR_REVIEW="false"
+          else
+            TRACK="${INPUT_TRACK:-beta}"
+            RELEASE_STATUS="${INPUT_RELEASE_STATUS:-completed}"
+            UPLOAD_METADATA="${INPUT_UPLOAD_METADATA:-true}"
+            VALIDATE_ONLY="${INPUT_VALIDATE_ONLY:-false}"
+            CHANGES_NOT_SENT_FOR_REVIEW="${INPUT_CHANGES_NOT_SENT_FOR_REVIEW:-false}"
+          fi
+          {
+            echo "track=$TRACK"
+            echo "release_status=$RELEASE_STATUS"
+            echo "upload_metadata=$UPLOAD_METADATA"
+            echo "validate_only=$VALIDATE_ONLY"
+            echo "changes_not_sent_for_review=$CHANGES_NOT_SENT_FOR_REVIEW"
+          } >> "$GITHUB_OUTPUT"
+          echo "Publishing org.openenergymonitor.emoncms -> track=$TRACK status=$RELEASE_STATUS upload_metadata=$UPLOAD_METADATA validate_only=$VALIDATE_ONLY"
+
       - name: Verify required GitHub Secrets are configured
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -151,7 +192,7 @@ jobs:
           echo "Verified AAB signature matches release keystore SHA-256 ($EXPECTED_SHA256)."
 
       - name: Stage Play Store Feature Graphic & 8 Phone Screenshots
-        if: ${{ inputs.upload_metadata }}
+        if: steps.resolve_settings.outputs.upload_metadata == 'true'
         run: |
           for LOCALE in en-GB en-US; do
             IMG_DIR="fastlane/metadata/android/${LOCALE}/images"
@@ -170,15 +211,15 @@ jobs:
           done
           echo "Staged feature graphic and 8 framed phone screenshots for en-GB and en-US."
 
-      - name: Publish to Google Play (${{ inputs.track }})
+      - name: Publish to Google Play (${{ steps.resolve_settings.outputs.track }})
         working-directory: android
         env:
           GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
-          INPUT_TRACK: ${{ inputs.track }}
-          INPUT_RELEASE_STATUS: ${{ inputs.release_status }}
-          INPUT_UPLOAD_METADATA: ${{ inputs.upload_metadata }}
-          INPUT_VALIDATE_ONLY: ${{ inputs.validate_only }}
-          INPUT_CHANGES_NOT_SENT_FOR_REVIEW: ${{ inputs.changes_not_sent_for_review }}
+          INPUT_TRACK: ${{ steps.resolve_settings.outputs.track }}
+          INPUT_RELEASE_STATUS: ${{ steps.resolve_settings.outputs.release_status }}
+          INPUT_UPLOAD_METADATA: ${{ steps.resolve_settings.outputs.upload_metadata }}
+          INPUT_VALIDATE_ONLY: ${{ steps.resolve_settings.outputs.validate_only }}
+          INPUT_CHANGES_NOT_SENT_FOR_REVIEW: ${{ steps.resolve_settings.outputs.changes_not_sent_for_review }}
         run: |
           umask 077
           SA_FILE="${RUNNER_TEMP}/google-play-service-account.json"
@@ -200,6 +241,6 @@ jobs:
       - name: Upload Signed Android App Bundle Artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: emoncms-app-play-store-${{ inputs.track }}-aab
+          name: emoncms-app-play-store-${{ steps.resolve_settings.outputs.track }}-aab
           path: build/app/outputs/bundle/release/app-release.aab
           retention-days: 30

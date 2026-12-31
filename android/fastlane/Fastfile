@@ -10,7 +10,7 @@ platform :android do
     changes_not_sent_for_review = options[:changes_not_sent_for_review].to_s == "true"
 
     upload_to_play_store(
-      package_name: "org.emoncms.myapps",
+      package_name: "org.openenergymonitor.emoncms",
       json_key: ENV["GOOGLE_PLAY_JSON_KEY_FILE"],
       track: track,
       release_status: release_status,
