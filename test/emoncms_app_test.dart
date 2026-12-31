@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:emoncms_app/main.dart';
@@ -14,8 +15,10 @@ import 'package:emoncms_app/utils/gravatar.dart';
 import 'package:emoncms_app/widgets/account_avatar.dart';
 import 'package:emoncms_app/widgets/app_drawer.dart';
 import 'package:emoncms_app/widgets/emoncms_web_view.dart';
+import 'package:emoncms_app/widgets/feed_mapping_sheet.dart';
 import 'package:emoncms_app/widgets/full_screen_overlay.dart';
 import 'package:emoncms_app/widgets/time_series_chart.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -1050,5 +1053,568 @@ void main() {
       await reloaded.init();
       expect(reloaded.gravatarEnabled, isFalse);
     });
+
+    test('AppState migration into CredentialStore preserves non-first active account ID', () async {
+      const acc1 = EmoncmsAccount(
+        id: 'acc_1',
+        name: 'First',
+        host: 'emoncms.org',
+        apiKey: 'secret_key_1',
+      );
+      const acc2 = EmoncmsAccount(
+        id: 'acc_2',
+        name: 'Second',
+        host: 'emoncms.org',
+        apiKey: 'secret_key_2',
+        writeApiKey: 'write_key_2',
+      );
+      SharedPreferences.setMockInitialValues({
+        'emoncms_v3_accounts': EmoncmsAccount.encodeList([acc1, acc2]),
+        'emoncms_v3_active_account': 'acc_2',
+        'emoncms_v3_refresh_seconds': 0,
+      });
+
+      final secureStore = InMemoryCredentialStore();
+      final state = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+        credentialStore: secureStore,
+      );
+      await state.init();
+
+      expect(state.activeAccount?.id, 'acc_2');
+      expect(state.activeAccount?.apiKey, 'secret_key_2');
+      expect(secureStore.snapshot['acc_1']?.apiKey, 'secret_key_1');
+      expect(secureStore.snapshot['acc_2']?.writeApiKey, 'write_key_2');
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('emoncms_v3_active_account'), 'acc_2');
+      final rawPrefs = prefs.getString('emoncms_v3_accounts') ?? '';
+      expect(rawPrefs, isNot(contains('secret_key_1')));
+      expect(rawPrefs, isNot(contains('secret_key_2')));
+      expect(rawPrefs, isNot(contains('write_key_2')));
+    });
+
+    test('AppState blocks account mutations and preserves secrets when secure store read fails', () async {
+      const metadataOnly = EmoncmsAccount(
+        id: 'acc_1',
+        name: 'Protected',
+        host: 'emoncms.org',
+        apiKey: '',
+      );
+      SharedPreferences.setMockInitialValues({
+        'emoncms_v3_accounts': EmoncmsAccount.encodeList([metadataOnly], includeSecrets: false),
+        'emoncms_v3_active_account': 'acc_1',
+        'emoncms_v3_refresh_seconds': 0,
+      });
+
+      final secureStore = InMemoryCredentialStore({
+        'acc_1': const AccountCredentials(apiKey: 'existing_key', writeApiKey: 'existing_write'),
+      })..failReads = true;
+
+      final state = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+        credentialStore: secureStore,
+      );
+      await state.init();
+
+      expect(state.credentialLoadFailed, isTrue);
+
+      await expectLater(
+        state.saveAccount(
+          const EmoncmsAccount(
+            id: 'acc_new',
+            name: 'New',
+            host: 'emoncms.org',
+            apiKey: 'new_secret',
+          ),
+        ),
+        throwsA(isA<CredentialStorageException>()),
+      );
+      await expectLater(
+        state.deleteAccount('acc_1'),
+        throwsA(isA<CredentialStorageException>()),
+      );
+
+      // Existing secure-store entry and account list must remain completely intact
+      expect(secureStore.snapshot['acc_1']?.apiKey, 'existing_key');
+      expect(secureStore.snapshot['acc_1']?.writeApiKey, 'existing_write');
+      expect(state.accounts.length, 1);
+    });
+
+    test('AppState refuses plaintext SharedPreferences fallback when secure store write fails', () async {
+      const existing = EmoncmsAccount(
+        id: 'acc_1',
+        name: 'Existing',
+        host: 'emoncms.org',
+        apiKey: 'existing_read_key',
+      );
+      SharedPreferences.setMockInitialValues({
+        'emoncms_v3_accounts': EmoncmsAccount.encodeList([existing], includeSecrets: false),
+        'emoncms_v3_active_account': 'acc_1',
+        'emoncms_v3_refresh_seconds': 0,
+      });
+
+      final secureStore = InMemoryCredentialStore({
+        'acc_1': const AccountCredentials(apiKey: 'existing_read_key'),
+      });
+      final state = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+        credentialStore: secureStore,
+      );
+      await state.init();
+
+      secureStore.failWrites = true;
+      await expectLater(
+        state.saveAccount(
+          const EmoncmsAccount(
+            id: 'acc_2',
+            name: 'Should Not Leak',
+            host: 'emoncms.org',
+            apiKey: 'super_secret_read_key',
+            writeApiKey: 'super_secret_write_key',
+          ),
+        ),
+        throwsA(isA<CredentialStorageException>()),
+      );
+
+      expect(state.accounts.length, 1);
+      final prefs = await SharedPreferences.getInstance();
+      final rawPrefs = prefs.getString('emoncms_v3_accounts') ?? '';
+      expect(rawPrefs, isNot(contains('super_secret_read_key')));
+      expect(rawPrefs, isNot(contains('super_secret_write_key')));
+      expect(rawPrefs, isNot(contains('existing_read_key')));
+    });
+
+    test('gravatarDisabled persists, suppresses lookup, and Gravatar auto-fetch preserves active account ID',
+        () async {
+      const disabledAccount = EmoncmsAccount(
+        id: 'acc_disabled',
+        name: 'No Gravatar',
+        host: 'emoncms.org',
+        apiKey: 'rk_1',
+        gravatarHash: '84059b07d4be67b806386c0aad8070a23f18836bbaae342275dc0a83414c32ee',
+        gravatarDisabled: true,
+      );
+      expect(disabledAccount.gravatarUrl, isNull);
+      final decoded = EmoncmsAccount.decodeList(EmoncmsAccount.encodeList([disabledAccount])).first;
+      expect(decoded.gravatarDisabled, isTrue);
+      expect(decoded.gravatarUrl, isNull);
+
+      var profileRequests = 0;
+      final client = MockClient((req) async {
+        if (req.url.path.endsWith('/user/get.json')) {
+          profileRequests++;
+          return http.Response(jsonEncode({'gravatar': 'MyEmailAddress@example.com'}), 200);
+        }
+        return http.Response('[]', 200);
+      });
+
+      const optedOut = EmoncmsAccount(
+        id: 'acc_1',
+        name: 'Opted Out',
+        host: 'emoncms.org',
+        apiKey: 'rk_1',
+        gravatarDisabled: true,
+      );
+      const optedIn = EmoncmsAccount(
+        id: 'acc_2',
+        name: 'Opted In',
+        host: 'emoncms.org',
+        apiKey: 'rk_2',
+      );
+      SharedPreferences.setMockInitialValues({
+        'emoncms_v3_accounts': EmoncmsAccount.encodeList([optedOut, optedIn], includeSecrets: false),
+        'emoncms_v3_active_account': 'acc_1',
+        'emoncms_v3_refresh_seconds': 0,
+      });
+
+      final secureStore = InMemoryCredentialStore({
+        'acc_1': const AccountCredentials(apiKey: 'rk_1'),
+        'acc_2': const AccountCredentials(apiKey: 'rk_2'),
+      });
+      final state = AppState(
+        api: EmoncmsApi(client: client),
+        credentialStore: secureStore,
+      );
+      await state.init();
+      await Future<void>.delayed(Duration.zero);
+
+      // Active account is opted out -> must never query /user/get.json
+      expect(profileRequests, 0);
+
+      // Switching to opted-in second account fetches Gravatar AND preserves active account ID in prefs
+      await state.selectAccount('acc_2');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(profileRequests, 1);
+      expect(
+        state.activeAccount?.gravatarHash,
+        '84059b07d4be67b806386c0aad8070a23f18836bbaae342275dc0a83414c32ee',
+      );
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('emoncms_v3_active_account'), 'acc_2');
+    });
+
+    test('EmoncmsApi cancels response stream when Content-Length exceeds maximum allowed size', () async {
+      var cancelled = false;
+      final controller = StreamController<List<int>>(
+        onCancel: () {
+          cancelled = true;
+        },
+      );
+      addTearDown(controller.close);
+
+      final client = MockClient.streaming((request, bodyStream) async {
+        return http.StreamedResponse(
+          controller.stream,
+          200,
+          contentLength: (10 * 1024 * 1024) + 1,
+        );
+      });
+      final api = EmoncmsApi(client: client);
+      const account = EmoncmsAccount(
+        id: '1',
+        name: 'Main',
+        host: 'emoncms.org',
+        apiKey: 'rk',
+      );
+
+      await expectLater(
+        api.fetchFeeds(account),
+        throwsA(
+          isA<EmoncmsApiException>().having(
+            (e) => e.message,
+            'message',
+            contains('maximum allowed size'),
+          ),
+        ),
+      );
+      expect(cancelled, isTrue);
+    });
+
+    test('PlatformSecureCredentialStore fails closed on MissingPluginException on mobile platforms',
+        () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const mobileStore = PlatformSecureCredentialStore(isMobilePlatformOverride: true);
+      const desktopStore = PlatformSecureCredentialStore(isMobilePlatformOverride: false);
+
+      expect((await desktopStore.loadAll()).status, CredentialLoadStatus.unsupported);
+      expect(
+        await desktopStore.saveAll({'acc_1': const AccountCredentials(apiKey: 'rk')}),
+        CredentialSaveStatus.unsupported,
+      );
+
+      expect((await mobileStore.loadAll()).status, CredentialLoadStatus.failed);
+      expect(
+        await mobileStore.saveAll({'acc_1': const AccountCredentials(apiKey: 'rk')}),
+        CredentialSaveStatus.failed,
+      );
+      expect(await mobileStore.deleteAccount('acc_1'), CredentialSaveStatus.failed);
+
+      SharedPreferences.setMockInitialValues({'emoncms_v3_refresh_seconds': 0});
+      final state = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+        credentialStore: mobileStore,
+      );
+      await state.init();
+      expect(state.credentialLoadFailed, isTrue);
+
+      await expectLater(
+        state.saveAccount(
+          const EmoncmsAccount(
+            id: 'acc_1',
+            name: 'Mobile Fail Closed',
+            host: 'emoncms.org',
+            apiKey: 'must_not_leak_plaintext',
+          ),
+        ),
+        throwsA(isA<CredentialStorageException>()),
+      );
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('emoncms_v3_accounts') ?? '', isNot(contains('must_not_leak_plaintext')));
+    });
+
+    test('Gravatar completion during in-flight deleteAccount or opt-out edit cannot resurrect or clobber state',
+        () async {
+      const account = EmoncmsAccount(
+        id: 'acc_race',
+        name: 'Race Test',
+        host: 'emoncms.org',
+        apiKey: 'race_read_key',
+        writeApiKey: 'race_write_key',
+      );
+
+      // Scenario A: Gravatar resolves while deleteAccount is paused awaiting secure persistence.
+      {
+        SharedPreferences.setMockInitialValues({
+          'emoncms_v3_accounts': EmoncmsAccount.encodeList([account], includeSecrets: false),
+          'emoncms_v3_active_account': 'acc_race',
+          'emoncms_v3_refresh_seconds': 0,
+        });
+
+        final gravatarRequestStarted = Completer<void>();
+        final gravatarResponseGate = Completer<http.Response>();
+        final client = MockClient((req) async {
+          if (req.url.path.endsWith('/user/get.json')) {
+            if (!gravatarRequestStarted.isCompleted) gravatarRequestStarted.complete();
+            return gravatarResponseGate.future;
+          }
+          return http.Response('[]', 200);
+        });
+
+        final store = _GatedCredentialStore({
+          'acc_race': const AccountCredentials(
+            apiKey: 'race_read_key',
+            writeApiKey: 'race_write_key',
+          ),
+        });
+        final state = AppState(api: EmoncmsApi(client: client), credentialStore: store);
+        await state.init();
+        await gravatarRequestStarted.future;
+
+        // Pause deleteAccount inside saveAll while _accounts still holds acc_race.
+        final saveStarted = Completer<void>();
+        final saveGate = Completer<void>();
+        store.onNextSave = () async {
+          if (!saveStarted.isCompleted) saveStarted.complete();
+          await saveGate.future;
+        };
+
+        final deleteFuture = state.deleteAccount('acc_race');
+        await saveStarted.future;
+
+        // Resolve Gravatar lookup mid-delete so it attempts to commit while delete is in flight.
+        gravatarResponseGate.complete(
+          http.Response(jsonEncode({'gravatar': 'MyEmailAddress@example.com'}), 200),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        // Release delete persistence and allow any queued Gravatar callback to drain.
+        saveGate.complete();
+        await deleteFuture;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        expect(state.accounts, isEmpty);
+        expect(store.snapshot, isEmpty);
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getString('emoncms_v3_accounts'), '[]');
+      }
+
+      // Scenario B: Gravatar resolves while saveAccount is persisting an explicit opt-out & rename.
+      {
+        SharedPreferences.setMockInitialValues({
+          'emoncms_v3_accounts': EmoncmsAccount.encodeList([account], includeSecrets: false),
+          'emoncms_v3_active_account': 'acc_race',
+          'emoncms_v3_refresh_seconds': 0,
+        });
+
+        final gravatarRequestStarted = Completer<void>();
+        final gravatarResponseGate = Completer<http.Response>();
+        final client = MockClient((req) async {
+          if (req.url.path.endsWith('/user/get.json')) {
+            if (!gravatarRequestStarted.isCompleted) gravatarRequestStarted.complete();
+            return gravatarResponseGate.future;
+          }
+          return http.Response('[]', 200);
+        });
+
+        final store = _GatedCredentialStore({
+          'acc_race': const AccountCredentials(
+            apiKey: 'race_read_key',
+            writeApiKey: 'race_write_key',
+          ),
+        });
+        final state = AppState(api: EmoncmsApi(client: client), credentialStore: store);
+        await state.init();
+        await gravatarRequestStarted.future;
+
+        final saveStarted = Completer<void>();
+        final saveGate = Completer<void>();
+        store.onNextSave = () async {
+          if (!saveStarted.isCompleted) saveStarted.complete();
+          await saveGate.future;
+        };
+
+        final editFuture = state.saveAccount(
+          account.copyWith(
+            name: 'Renamed Opt-Out',
+            clearGravatarHash: true,
+            gravatarDisabled: true,
+          ),
+        );
+        await saveStarted.future;
+
+        gravatarResponseGate.complete(
+          http.Response(jsonEncode({'gravatar': 'MyEmailAddress@example.com'}), 200),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        saveGate.complete();
+        await editFuture;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        expect(state.activeAccount?.name, 'Renamed Opt-Out');
+        expect(state.activeAccount?.gravatarDisabled, isTrue);
+        expect(state.activeAccount?.gravatarHash, isNull);
+      }
+    });
+
+    test('legacy Android preference cleanup waits until secure storage contains every account', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const migrationChannel = MethodChannel('org.emoncms.myapps/legacy_migration');
+      var clearCalls = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(migrationChannel, (call) async {
+        if (call.method == 'clearLegacyAccounts') {
+          clearCalls++;
+          return true;
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(migrationChannel, null);
+      });
+
+      const acc1 = EmoncmsAccount(id: 'acc_1', name: 'First', host: 'emoncms.org', apiKey: '');
+      const acc2 = EmoncmsAccount(id: 'acc_2', name: 'Second', host: 'emoncms.org', apiKey: '');
+
+      // Incomplete secure store (missing acc_2) -> must NOT delete legacy prefs or mark cleaned.
+      SharedPreferences.setMockInitialValues({
+        'emoncms_v3_accounts': EmoncmsAccount.encodeList([acc1, acc2], includeSecrets: false),
+        'emoncms_v3_active_account': 'acc_1',
+        'emoncms_v3_refresh_seconds': 0,
+      });
+      final incompleteStore = InMemoryCredentialStore({
+        'acc_1': const AccountCredentials(apiKey: 'rk_1'),
+      });
+      final incompleteState = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+        credentialStore: incompleteStore,
+        isAndroidOverride: true,
+      );
+      await incompleteState.init();
+
+      expect(clearCalls, 0);
+      var prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool('emoncms_v3_legacy_cleaned'), isNot(isTrue));
+
+      // Complete secure store (both accounts present) -> deletes legacy prefs and marks cleaned.
+      final completeStore = InMemoryCredentialStore({
+        'acc_1': const AccountCredentials(apiKey: 'rk_1'),
+        'acc_2': const AccountCredentials(apiKey: 'rk_2'),
+      });
+      final completeState = AppState(
+        api: EmoncmsApi(client: MockClient((_) async => http.Response('[]', 200))),
+        credentialStore: completeStore,
+        isAndroidOverride: true,
+      );
+      await completeState.init();
+
+      expect(clearCalls, 1);
+      prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool('emoncms_v3_legacy_cleaned'), isTrue);
+    });
+
+    testWidgets('showFeedMappingSheet catches CredentialStorageException and shows inline error',
+        (tester) async {
+      const account = EmoncmsAccount(
+        id: 'acc_1',
+        name: 'Home',
+        host: 'emoncms.org',
+        apiKey: 'rk_1',
+      );
+      SharedPreferences.setMockInitialValues({
+        'emoncms_v3_accounts': EmoncmsAccount.encodeList([account], includeSecrets: false),
+        'emoncms_v3_active_account': 'acc_1',
+        'emoncms_v3_refresh_seconds': 0,
+      });
+
+      final store = InMemoryCredentialStore({
+        'acc_1': const AccountCredentials(apiKey: 'rk_1'),
+      });
+      final state = AppState(
+        api: EmoncmsApi(
+          client: MockClient((req) async {
+            if (req.url.path.endsWith('/feed/list.json')) {
+              return http.Response(
+                jsonEncode([
+                  {'id': '10', 'name': 'use', 'tag': 'Home', 'unit': 'W', 'value': 450},
+                ]),
+                200,
+              );
+            }
+            return http.Response('[]', 200);
+          }),
+        ),
+        credentialStore: store,
+      );
+      await state.init();
+
+      bool? sheetResult;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => ElevatedButton(
+                onPressed: () async {
+                  sheetResult = await showFeedMappingSheet(
+                    ctx,
+                    title: 'My Electric',
+                    appState: state,
+                    roles: const [
+                      FeedRoleSpec(
+                        roleKey: 'me_power',
+                        label: 'Power Feed (Watts)',
+                        resolvedFeed: null,
+                      ),
+                    ],
+                  );
+                },
+                child: const Text('Open Picker'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Open Picker'));
+      await tester.pumpAndSettle();
+      expect(find.text('My Electric Feeds'), findsOneWidget);
+
+      // Fail secure storage writes: sheet stays open and displays the storage error inline.
+      store.failWrites = true;
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('My Electric Feeds'), findsOneWidget);
+      expect(find.textContaining('Could not save API keys to secure device storage'), findsOneWidget);
+      expect(sheetResult, isNull);
+
+      // Once storage recovers, tapping Save succeeds and closes the sheet cleanly.
+      store.failWrites = false;
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('My Electric Feeds'), findsNothing);
+      expect(sheetResult, isTrue);
+    });
   });
+}
+
+class _GatedCredentialStore extends InMemoryCredentialStore {
+  _GatedCredentialStore([super.initial]);
+
+  Future<void> Function()? onNextSave;
+
+  @override
+  Future<CredentialSaveStatus> saveAll(Map<String, AccountCredentials> credentials) async {
+    final hook = onNextSave;
+    onNextSave = null;
+    if (hook != null) {
+      await hook();
+    }
+    return super.saveAll(credentials);
+  }
 }

@@ -10,6 +10,7 @@ class EmoncmsAccount {
     required this.apiKey,
     this.writeApiKey,
     this.gravatarHash,
+    this.gravatarDisabled = false,
     this.useSsl = true,
     this.unitCost = 0.25,
     this.currencySymbol = '£',
@@ -24,6 +25,10 @@ class EmoncmsAccount {
 
   /// Optional 64-char SHA-256 hash of the account's Emoncms Gravatar address.
   final String? gravatarHash;
+
+  /// When `true`, the user explicitly removed Gravatar for this account and
+  /// automatic Gravatar detection/fetching must remain disabled.
+  final bool gravatarDisabled;
   final bool useSsl;
   final double unitCost;
   final String currencySymbol;
@@ -129,7 +134,7 @@ class EmoncmsAccount {
   bool get canWrite => writeApiKey != null && writeApiKey!.trim().isNotEmpty;
 
   /// Gravatar image URL (returns `d=404` when unavailable so UI falls back to default logo).
-  Uri? get gravatarUrl => GravatarHelper.buildAvatarUrl(gravatarHash);
+  Uri? get gravatarUrl => gravatarDisabled ? null : GravatarHelper.buildAvatarUrl(gravatarHash);
 
   EmoncmsAccount copyWith({
     String? id,
@@ -140,6 +145,7 @@ class EmoncmsAccount {
     bool clearWriteApiKey = false,
     String? gravatarHash,
     bool clearGravatarHash = false,
+    bool? gravatarDisabled,
     bool? useSsl,
     double? unitCost,
     String? currencySymbol,
@@ -152,6 +158,7 @@ class EmoncmsAccount {
       apiKey: apiKey ?? this.apiKey,
       writeApiKey: clearWriteApiKey ? null : (writeApiKey ?? this.writeApiKey),
       gravatarHash: clearGravatarHash ? null : (gravatarHash ?? this.gravatarHash),
+      gravatarDisabled: gravatarDisabled ?? this.gravatarDisabled,
       useSsl: useSsl ?? this.useSsl,
       unitCost: unitCost ?? this.unitCost,
       currencySymbol: currencySymbol ?? this.currencySymbol,
@@ -166,8 +173,9 @@ class EmoncmsAccount {
         if (includeSecrets) 'apiKey': apiKey,
         if (includeSecrets && writeApiKey != null && writeApiKey!.trim().isNotEmpty)
           'writeApiKey': writeApiKey!.trim(),
-        if (gravatarHash != null && gravatarHash!.trim().isNotEmpty)
+        if (!gravatarDisabled && gravatarHash != null && gravatarHash!.trim().isNotEmpty)
           'gravatarHash': gravatarHash!.trim().toLowerCase(),
+        if (gravatarDisabled) 'gravatarDisabled': true,
         'useSsl': useSsl,
         'unitCost': unitCost,
         'currencySymbol': currencySymbol,
@@ -186,6 +194,7 @@ class EmoncmsAccount {
       });
     }
     final rawWriteKey = json['writeApiKey']?.toString().trim();
+    final gravatarDisabled = json['gravatarDisabled'] as bool? ?? false;
     final rawGravatar = json['gravatarHash']?.toString().trim().toLowerCase();
     return EmoncmsAccount(
       id: json['id']?.toString() ?? '',
@@ -193,7 +202,10 @@ class EmoncmsAccount {
       host: json['host']?.toString() ?? 'emoncms.org',
       apiKey: json['apiKey']?.toString() ?? '',
       writeApiKey: (rawWriteKey != null && rawWriteKey.isNotEmpty) ? rawWriteKey : null,
-      gravatarHash: (rawGravatar != null && rawGravatar.isNotEmpty) ? rawGravatar : null,
+      gravatarHash: (!gravatarDisabled && rawGravatar != null && rawGravatar.isNotEmpty)
+          ? rawGravatar
+          : null,
+      gravatarDisabled: gravatarDisabled,
       useSsl: json['useSsl'] as bool? ?? true,
       unitCost: (json['unitCost'] as num?)?.toDouble() ?? 0.25,
       currencySymbol: json['currencySymbol']?.toString() ?? '£',

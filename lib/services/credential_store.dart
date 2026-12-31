@@ -2,6 +2,15 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+/// Exception thrown when hardware-backed credential storage cannot read or persist secrets.
+class CredentialStorageException implements Exception {
+  const CredentialStorageException(this.message);
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 /// Sensitive API keys stored separately from plaintext SharedPreferences.
 class AccountCredentials {
   const AccountCredentials({
@@ -30,33 +39,59 @@ class AccountCredentials {
   }
 }
 
+enum CredentialLoadStatus { loaded, unsupported, failed }
+
+enum CredentialSaveStatus { saved, unsupported, failed }
+
+class CredentialLoadResult {
+  const CredentialLoadResult({
+    required this.status,
+    this.credentials = const {},
+    this.error,
+  });
+
+  final CredentialLoadStatus status;
+  final Map<String, AccountCredentials> credentials;
+  final String? error;
+}
+
 /// Hardware-backed credential storage abstraction (Android Keystore / iOS Keychain).
 abstract class CredentialStore {
-  /// Loads all stored credentials keyed by account ID, or `null` if unavailable.
-  Future<Map<String, AccountCredentials>?> loadAll();
+  /// Loads all stored credentials keyed by account ID, distinguishing an empty
+  /// store (`loaded`), an unsupported host (`unsupported`), and a native read error (`failed`).
+  Future<CredentialLoadResult> loadAll();
 
-  /// Persists the complete credentials map. Returns `true` if persisted securely.
-  Future<bool> saveAll(Map<String, AccountCredentials> credentials);
+  /// Persists the complete credentials map, distinguishing `saved`, `unsupported`, and `failed`.
+  Future<CredentialSaveStatus> saveAll(Map<String, AccountCredentials> credentials);
 
   /// Deletes credentials for a single account ID.
-  Future<void> deleteAccount(String accountId);
+  Future<CredentialSaveStatus> deleteAccount(String accountId);
 }
 
 /// Platform implementation backed by Android Keystore (AES-256-GCM) and iOS Keychain
 /// over a native MethodChannel with zero external plugin dependencies.
 class PlatformSecureCredentialStore implements CredentialStore {
-  const PlatformSecureCredentialStore();
+  const PlatformSecureCredentialStore({this.isMobilePlatformOverride});
 
   static const _channel = MethodChannel('org.emoncms.myapps/secure_storage');
+  final bool? isMobilePlatformOverride;
 
-  bool get _isMobilePlatform => Platform.isAndroid || Platform.isIOS;
+  bool get _isMobilePlatform =>
+      isMobilePlatformOverride ?? (Platform.isAndroid || Platform.isIOS);
 
   @override
-  Future<Map<String, AccountCredentials>?> loadAll() async {
-    if (!_isMobilePlatform) return null;
+  Future<CredentialLoadResult> loadAll() async {
+    if (!_isMobilePlatform) {
+      return const CredentialLoadResult(status: CredentialLoadStatus.unsupported);
+    }
     try {
       final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>('readAllCredentials');
-      if (raw == null) return {};
+      if (raw == null) {
+        return const CredentialLoadResult(
+          status: CredentialLoadStatus.failed,
+          error: 'Secure storage returned null',
+        );
+      }
       final result = <String, AccountCredentials>{};
       raw.forEach((key, value) {
         if (value is Map) {
@@ -66,16 +101,22 @@ class PlatformSecureCredentialStore implements CredentialStore {
           }
         }
       });
-      return result;
-    } catch (_) {
-      // Unavailable in widget/unit tests or unsupported host platforms.
-      return null;
+      return CredentialLoadResult(
+        status: CredentialLoadStatus.loaded,
+        credentials: result,
+      );
+    } catch (e) {
+      // On Android/iOS, a missing or failing native handler must fail closed.
+      return CredentialLoadResult(
+        status: CredentialLoadStatus.failed,
+        error: e.toString(),
+      );
     }
   }
 
   @override
-  Future<bool> saveAll(Map<String, AccountCredentials> credentials) async {
-    if (!_isMobilePlatform) return false;
+  Future<CredentialSaveStatus> saveAll(Map<String, AccountCredentials> credentials) async {
+    if (!_isMobilePlatform) return CredentialSaveStatus.unsupported;
     try {
       final payload = <String, Map<String, String>>{};
       credentials.forEach((id, creds) {
@@ -86,48 +127,70 @@ class PlatformSecureCredentialStore implements CredentialStore {
       final ok = await _channel.invokeMethod<bool>('writeAllCredentials', {
         'credentials': payload,
       });
-      return ok == true;
+      return ok == true ? CredentialSaveStatus.saved : CredentialSaveStatus.failed;
     } catch (_) {
-      return false;
+      // On Android/iOS, never fall back to plaintext SharedPreferences on handler errors.
+      return CredentialSaveStatus.failed;
     }
   }
 
   @override
-  Future<void> deleteAccount(String accountId) async {
-    if (!_isMobilePlatform) return;
+  Future<CredentialSaveStatus> deleteAccount(String accountId) async {
+    if (!_isMobilePlatform) return CredentialSaveStatus.unsupported;
     try {
-      await _channel.invokeMethod<void>('deleteAccountCredentials', {
+      final ok = await _channel.invokeMethod<bool>('deleteAccountCredentials', {
         'accountId': accountId,
       });
+      return ok == true ? CredentialSaveStatus.saved : CredentialSaveStatus.failed;
     } catch (_) {
-      // Best-effort cleanup; ignored when platform channel is unavailable.
+      return CredentialSaveStatus.failed;
     }
   }
 }
 
 /// In-memory [CredentialStore] implementation for unit and widget testing.
 class InMemoryCredentialStore implements CredentialStore {
-  InMemoryCredentialStore([Map<String, AccountCredentials>? initial])
-      : _store = Map<String, AccountCredentials>.from(initial ?? const {});
+  InMemoryCredentialStore(
+    [Map<String, AccountCredentials>? initial,]
+  ) : _store = Map<String, AccountCredentials>.from(initial ?? const {});
 
   final Map<String, AccountCredentials> _store;
+  bool failReads = false;
+  bool failWrites = false;
 
   Map<String, AccountCredentials> get snapshot => Map.unmodifiable(_store);
 
   @override
-  Future<Map<String, AccountCredentials>?> loadAll() async =>
-      Map<String, AccountCredentials>.from(_store);
-
-  @override
-  Future<bool> saveAll(Map<String, AccountCredentials> credentials) async {
-    _store
-      ..clear()
-      ..addAll(credentials);
-    return true;
+  Future<CredentialLoadResult> loadAll() async {
+    if (failReads) {
+      return const CredentialLoadResult(
+        status: CredentialLoadStatus.failed,
+        error: 'Simulated secure storage read failure',
+      );
+    }
+    return CredentialLoadResult(
+      status: CredentialLoadStatus.loaded,
+      credentials: Map<String, AccountCredentials>.from(_store),
+    );
   }
 
   @override
-  Future<void> deleteAccount(String accountId) async {
+  Future<CredentialSaveStatus> saveAll(Map<String, AccountCredentials> credentials) async {
+    if (failWrites) {
+      return CredentialSaveStatus.failed;
+    }
+    _store
+      ..clear()
+      ..addAll(credentials);
+    return CredentialSaveStatus.saved;
+  }
+
+  @override
+  Future<CredentialSaveStatus> deleteAccount(String accountId) async {
+    if (failWrites) {
+      return CredentialSaveStatus.failed;
+    }
     _store.remove(accountId);
+    return CredentialSaveStatus.saved;
   }
 }

@@ -36,6 +36,11 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(true)
                     }
+                    "scrubLegacyWidgetCredentials" -> {
+                        result.success(
+                            EmoncmsWidgetStore.scrubLegacyWidgetCredentials(applicationContext)
+                        )
+                    }
                     "clearWebViewData" -> {
                         clearWebViewData()
                         result.success(true)
@@ -48,7 +53,14 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "readAllCredentials" -> {
-                        result.success(EmoncmsSecureStore.readAllCredentials(applicationContext))
+                        when (val res = EmoncmsSecureStore.readAllCredentialsResult(applicationContext)) {
+                            is EmoncmsSecureStore.ReadResult.Success -> result.success(res.credentials)
+                            is EmoncmsSecureStore.ReadResult.Failure -> result.error(
+                                "KEYSTORE_READ_ERROR",
+                                res.reason,
+                                null,
+                            )
+                        }
                     }
                     "writeAllCredentials" -> {
                         val raw = call.argument<Map<String, Any?>>("credentials")
@@ -74,10 +86,12 @@ class MainActivity : FlutterActivity() {
                     }
                     "deleteAccountCredentials" -> {
                         val accountId = call.argument<String>("accountId")?.trim().orEmpty()
-                        if (accountId.isNotEmpty()) {
+                        val deleted = if (accountId.isNotEmpty()) {
                             EmoncmsSecureStore.deleteAccountCredentials(applicationContext, accountId)
+                        } else {
+                            true
                         }
-                        result.success(true)
+                        result.success(deleted)
                     }
                     else -> result.notImplemented()
                 }

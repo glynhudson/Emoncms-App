@@ -76,12 +76,18 @@ object EmoncmsSecureStore {
         }
     }
 
+    sealed class ReadResult {
+        data class Success(val credentials: Map<String, Map<String, String>>) : ReadResult()
+        data class Failure(val reason: String) : ReadResult()
+    }
+
     @Synchronized
-    fun readAllCredentials(context: Context): Map<String, Map<String, String>> {
+    fun readAllCredentialsResult(context: Context): ReadResult {
         val prefs = context.getSharedPreferences(SECURE_PREFS, Context.MODE_PRIVATE)
-        val encoded = prefs.getString(PAYLOAD_KEY, null) ?: return emptyMap()
-        if (encoded.isBlank()) return emptyMap()
-        val plaintext = decrypt(encoded) ?: return emptyMap()
+        val encoded = prefs.getString(PAYLOAD_KEY, null) ?: return ReadResult.Success(emptyMap())
+        if (encoded.isBlank()) return ReadResult.Success(emptyMap())
+        val plaintext = decrypt(encoded)
+            ?: return ReadResult.Failure("Failed to decrypt stored credentials")
         return try {
             val root = JSONObject(plaintext)
             val result = mutableMapOf<String, Map<String, String>>()
@@ -98,9 +104,17 @@ object EmoncmsSecureStore {
                     result[accountId] = map
                 }
             }
-            result
+            ReadResult.Success(result)
         } catch (_: Exception) {
-            emptyMap()
+            ReadResult.Failure("Failed to parse stored credentials")
+        }
+    }
+
+    @Synchronized
+    fun readAllCredentials(context: Context): Map<String, Map<String, String>> {
+        return when (val res = readAllCredentialsResult(context)) {
+            is ReadResult.Success -> res.credentials
+            is ReadResult.Failure -> emptyMap()
         }
     }
 
@@ -125,18 +139,22 @@ object EmoncmsSecureStore {
             context.getSharedPreferences(SECURE_PREFS, Context.MODE_PRIVATE)
                 .edit()
                 .putString(PAYLOAD_KEY, encoded)
-                .apply()
-            true
+                .commit()
         } catch (_: Exception) {
             false
         }
     }
 
     @Synchronized
-    fun deleteAccountCredentials(context: Context, accountId: String) {
-        val current = readAllCredentials(context).toMutableMap()
-        if (current.remove(accountId) != null) {
+    fun deleteAccountCredentials(context: Context, accountId: String): Boolean {
+        val current = when (val res = readAllCredentialsResult(context)) {
+            is ReadResult.Success -> res.credentials.toMutableMap()
+            is ReadResult.Failure -> return false
+        }
+        return if (current.remove(accountId) != null) {
             writeAllCredentials(context, current)
+        } else {
+            true
         }
     }
 

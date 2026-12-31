@@ -65,8 +65,55 @@ object EmoncmsWidgetStore {
     private const val FLUTTER_PREFS = "FlutterSharedPreferences"
     private const val FLUTTER_ACCOUNTS_KEY = "flutter.emoncms_v3_accounts"
     private const val WIDGET_PREFS = "emoncms_home_widgets"
+    private const val LEGACY_SCRUBBED_KEY = "legacy_credentials_scrubbed_v1"
+
+    private val stateLock = Any()
+    private val accountGenerations = mutableMapOf<String, Long>()
+
+    fun currentAccountGeneration(accountId: String): Long =
+        synchronized(stateLock) { accountGenerations[accountId] ?: 0L }
+
+    /**
+     * Local idempotent migration that removes legacy plaintext `apiKey` and `baseUrl`
+     * fields from all stored single/multi widget JSON entries without waiting for network refreshes.
+     */
+    fun scrubLegacyWidgetCredentials(context: Context): Boolean = synchronized(stateLock) {
+        val prefs = context.getSharedPreferences(WIDGET_PREFS, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(LEGACY_SCRUBBED_KEY, false)) {
+            return@synchronized true
+        }
+        return@synchronized try {
+            val editor = prefs.edit()
+            for ((key, value) in prefs.all) {
+                if ((key.startsWith("single_") || key.startsWith("multi_")) && value is String) {
+                    val obj = try {
+                        JSONObject(value)
+                    } catch (_: Exception) {
+                        continue
+                    }
+                    var modified = false
+                    if (obj.has("apiKey")) {
+                        obj.remove("apiKey")
+                        modified = true
+                    }
+                    if (obj.has("baseUrl")) {
+                        obj.remove("baseUrl")
+                        modified = true
+                    }
+                    if (modified) {
+                        editor.putString(key, obj.toString())
+                    }
+                }
+            }
+            editor.putBoolean(LEGACY_SCRUBBED_KEY, true)
+            editor.commit()
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     fun loadFlutterAccounts(context: Context): List<WidgetAccount> {
+        scrubLegacyWidgetCredentials(context)
         val prefs = context.getSharedPreferences(FLUTTER_PREFS, Context.MODE_PRIVATE)
         val raw = prefs.getString(FLUTTER_ACCOUNTS_KEY, null) ?: return emptyList()
         if (raw.isBlank()) return emptyList()
@@ -113,9 +160,29 @@ object EmoncmsWidgetStore {
     }
 
     /**
-     * Clears cached values and legacy credentials from any widget bound to a deleted [accountId].
+     * Executes [onValid] only if [accountId] has not been invalidated since [expectedGeneration]
+     * and still exists in the live encrypted credential store. Prevents in-flight refreshes
+     * (on both success and error paths) from overwriting cleared deleted-account state.
      */
-    fun clearWidgetsForAccount(context: Context, accountId: String) {
+    fun commitWidgetUpdateIfValid(
+        context: Context,
+        accountId: String,
+        expectedGeneration: Long,
+        onValid: () -> Unit,
+    ): Boolean = synchronized(stateLock) {
+        val currentGen = accountGenerations[accountId] ?: 0L
+        if (currentGen != expectedGeneration) return@synchronized false
+        if (resolveCredentials(context, accountId) == null) return@synchronized false
+        onValid()
+        true
+    }
+
+    /**
+     * Clears cached values and legacy credentials from any widget bound to a deleted [accountId],
+     * advancing its invalidation generation so in-flight refreshes cannot restore stale data.
+     */
+    fun clearWidgetsForAccount(context: Context, accountId: String) = synchronized(stateLock) {
+        accountGenerations[accountId] = (accountGenerations[accountId] ?: 0L) + 1L
         val manager = AppWidgetManager.getInstance(context)
 
         val singleIds = manager.getAppWidgetIds(
@@ -174,10 +241,11 @@ object EmoncmsWidgetStore {
         context.getSharedPreferences(WIDGET_PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString("single_${config.appWidgetId}", obj.toString())
-            .apply()
+            .commit()
     }
 
     fun loadSingleConfig(context: Context, appWidgetId: Int): SingleFeedWidgetConfig? {
+        scrubLegacyWidgetCredentials(context)
         val raw = context.getSharedPreferences(WIDGET_PREFS, Context.MODE_PRIVATE)
             .getString("single_$appWidgetId", null) ?: return null
         return try {
@@ -234,10 +302,11 @@ object EmoncmsWidgetStore {
         context.getSharedPreferences(WIDGET_PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString("multi_${config.appWidgetId}", obj.toString())
-            .apply()
+            .commit()
     }
 
     fun loadMultiConfig(context: Context, appWidgetId: Int): MultiFeedWidgetConfig? {
+        scrubLegacyWidgetCredentials(context)
         val raw = context.getSharedPreferences(WIDGET_PREFS, Context.MODE_PRIVATE)
             .getString("multi_$appWidgetId", null) ?: return null
         return try {

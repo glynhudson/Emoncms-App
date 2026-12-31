@@ -172,7 +172,15 @@ class AccountsScreen extends StatelessWidget {
       ),
     );
     if (confirmed == true) {
-      await appState.deleteAccount(account.id);
+      try {
+        await appState.deleteAccount(account.id);
+      } catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(EmoncmsApi.sanitizeErrorMessage(e))),
+          );
+        }
+      }
     }
   }
 }
@@ -211,7 +219,7 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
   bool _obscurePassword = true;
   bool _obscureReadKey = true;
   bool _obscureWriteKey = true;
-  bool _clearExistingGravatar = false;
+  late bool _gravatarDisabled;
   bool _busy = false;
   String? _statusMessage;
   bool _statusSucceeded = false;
@@ -235,6 +243,7 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
     _gravatarEmailCtrl = TextEditingController();
     _unitCostCtrl = TextEditingController(text: (e?.unitCost ?? 0.25).toString());
     _useSsl = e?.useSsl ?? true;
+    _gravatarDisabled = e?.gravatarDisabled ?? false;
     _currency = e != null && _currencies.contains(e.currencySymbol) ? e.currencySymbol : '£';
   }
 
@@ -265,8 +274,18 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
             : 'Emoncms ${widget.appState.accounts.length + 1}');
     final rawWriteKey = (overrideWriteApiKey ?? _writeApiKeyCtrl.text).trim();
     final typedGravatar = GravatarHelper.hashFromAddress(_gravatarEmailCtrl.text);
-    final existingGravatar = _clearExistingGravatar ? null : widget.existing?.gravatarHash;
-    final resolvedGravatar = typedGravatar ?? overrideGravatarHash ?? existingGravatar;
+    final bool resolvedGravatarDisabled;
+    final String? resolvedGravatar;
+    if (typedGravatar != null) {
+      resolvedGravatarDisabled = false;
+      resolvedGravatar = typedGravatar;
+    } else if (_gravatarDisabled) {
+      resolvedGravatarDisabled = true;
+      resolvedGravatar = null;
+    } else {
+      resolvedGravatarDisabled = false;
+      resolvedGravatar = overrideGravatarHash ?? widget.existing?.gravatarHash;
+    }
     return EmoncmsAccount(
       id: widget.existing?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
       name: resolvedName,
@@ -274,6 +293,7 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
       apiKey: (overrideApiKey ?? _apiKeyCtrl.text).trim(),
       writeApiKey: rawWriteKey.isNotEmpty ? rawWriteKey : null,
       gravatarHash: resolvedGravatar,
+      gravatarDisabled: resolvedGravatarDisabled,
       useSsl: _useSsl,
       unitCost: double.tryParse(_unitCostCtrl.text.trim()) ?? 0.25,
       currencySymbol: _currency,
@@ -357,19 +377,22 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
       _statusMessage = null;
     });
     try {
+      final typedGravatar = GravatarHelper.hashFromAddress(_gravatarEmailCtrl.text);
+      final shouldFetchGravatar =
+          widget.appState.gravatarEnabled && (typedGravatar != null || !_gravatarDisabled);
       final auth = await widget.appState.api.authenticate(
         host: host,
         useSsl: _useSsl,
         username: _usernameCtrl.text.trim(),
         password: _passwordCtrl.text,
-        fetchGravatar: widget.appState.gravatarEnabled,
+        fetchGravatar: shouldFetchGravatar,
       );
 
       final isFirst = widget.appState.accounts.isEmpty;
       final account = _buildDraft(
         overrideApiKey: auth.readApiKey,
         overrideWriteApiKey: auth.writeApiKey,
-        overrideGravatarHash: auth.gravatarHash,
+        overrideGravatarHash: shouldFetchGravatar ? auth.gravatarHash : null,
         fallbackName: _usernameCtrl.text.trim(),
       );
       await widget.appState.saveAccount(account);
@@ -438,14 +461,28 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
         if (!confirmed || !mounted) return;
       }
     }
-    final account = _buildDraft();
-    final isFirst = widget.appState.accounts.isEmpty;
-    await widget.appState.saveAccount(account);
-    if (isFirst) {
-      widget.appState.setDestination(widget.appState.initialDestination, recordHistory: false);
-    }
-    if (mounted) {
-      Navigator.of(context).pop();
+    setState(() {
+      _busy = true;
+      _statusMessage = null;
+    });
+    try {
+      final account = _buildDraft();
+      final isFirst = widget.appState.accounts.isEmpty;
+      await widget.appState.saveAccount(account);
+      if (isFirst) {
+        widget.appState.setDestination(widget.appState.initialDestination, recordHistory: false);
+      }
+      if (mounted) {
+        Navigator.of(context).pop();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _statusSucceeded = false;
+        _statusMessage = EmoncmsApi.sanitizeErrorMessage(e);
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -453,7 +490,7 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
   Widget build(BuildContext context) {
     final isCredentials = _loginMethod == _LoginMethod.credentials;
     final hasLinkedGravatar =
-        !_clearExistingGravatar && widget.existing?.gravatarHash != null;
+        !_gravatarDisabled && widget.existing?.gravatarHash != null;
     final hostIsLocal = EmoncmsAccount.isLocalNetworkHost(_hostCtrl.text);
 
     return Scaffold(
@@ -600,7 +637,10 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
                       ? IconButton(
                           icon: const Icon(Icons.clear),
                           tooltip: 'Remove linked Gravatar',
-                          onPressed: () => setState(() => _clearExistingGravatar = true),
+                          onPressed: () => setState(() {
+                            _gravatarDisabled = true;
+                            _gravatarEmailCtrl.clear();
+                          }),
                         )
                       : null,
                   border: const OutlineInputBorder(),
@@ -700,7 +740,10 @@ class _AccountEditorScreenState extends State<AccountEditorScreen> {
                       ? IconButton(
                           icon: const Icon(Icons.clear),
                           tooltip: 'Remove linked Gravatar',
-                          onPressed: () => setState(() => _clearExistingGravatar = true),
+                          onPressed: () => setState(() {
+                            _gravatarDisabled = true;
+                            _gravatarEmailCtrl.clear();
+                          }),
                         )
                       : null,
                   border: const OutlineInputBorder(),

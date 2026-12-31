@@ -117,12 +117,14 @@ class _WriteAccessSheetState extends State<_WriteAccessSheet> {
     });
 
     try {
+      final shouldFetchGravatar =
+          widget.appState.gravatarEnabled && !account.gravatarDisabled;
       final auth = await widget.appState.api.authenticate(
         host: account.normalizedHost,
         useSsl: account.useSsl,
         username: username,
         password: password,
-        fetchGravatar: widget.appState.gravatarEnabled,
+        fetchGravatar: shouldFetchGravatar,
       );
       final writeKey = auth.writeApiKey?.trim() ?? '';
       if (writeKey.isEmpty) {
@@ -132,7 +134,8 @@ class _WriteAccessSheetState extends State<_WriteAccessSheet> {
         account.copyWith(
           apiKey: auth.readApiKey.isNotEmpty ? auth.readApiKey : account.apiKey,
           writeApiKey: writeKey,
-          gravatarHash: auth.gravatarHash ?? account.gravatarHash,
+          gravatarHash: shouldFetchGravatar ? (auth.gravatarHash ?? account.gravatarHash) : null,
+          clearGravatarHash: account.gravatarDisabled,
         ),
       );
       if (!mounted) return;

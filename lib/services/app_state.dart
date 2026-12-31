@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -25,8 +26,11 @@ enum AppDestination {
 }
 
 class AppState extends ChangeNotifier {
-  AppState({EmoncmsApi? api, CredentialStore? credentialStore})
-      : api = api ?? EmoncmsApi(),
+  AppState({
+    EmoncmsApi? api,
+    CredentialStore? credentialStore,
+    this.isAndroidOverride,
+  })  : api = api ?? EmoncmsApi(),
         credentialStore = credentialStore ?? const PlatformSecureCredentialStore();
 
   static const _prefsAccountsKey = 'emoncms_v3_accounts';
@@ -38,6 +42,7 @@ class AppState extends ChangeNotifier {
   static const _prefsGravatarEnabledKey = 'emoncms_v3_gravatar_enabled';
   static const _prefsMenuOrderKey = 'emoncms_v3_apps_dashboards_order';
   static const _prefsLegacyMigratedKey = 'emoncms_v3_legacy_migrated';
+  static const _prefsLegacyCleanedKey = 'emoncms_v3_legacy_cleaned';
   static const _migrationChannel = MethodChannel('org.emoncms.myapps/legacy_migration');
 
   /// Default display order for the Apps & Dashboards section of the burger menu.
@@ -52,6 +57,9 @@ class AppState extends ChangeNotifier {
 
   final EmoncmsApi api;
   final CredentialStore credentialStore;
+  final bool? isAndroidOverride;
+
+  bool get _isAndroid => isAndroidOverride ?? Platform.isAndroid;
 
   List<EmoncmsAccount> _accounts = [];
   String? _activeAccountId;
@@ -68,11 +76,13 @@ class AppState extends ChangeNotifier {
   ThemeMode _themeMode = ThemeMode.dark;
   bool _showFeedTagOnGraphs = false;
   bool _gravatarEnabled = true;
+  bool _credentialLoadFailed = false;
   List<AppDestination> _appsDashboardsOrder =
       List<AppDestination>.from(defaultAppsDashboardsOrder);
   AppDestination _destination = defaultAppsDashboardsOrder.first;
   final List<AppDestination> _navigationHistory = [];
   final Set<String> _gravatarCheckedAccounts = {};
+  Future<void> _accountMutationTail = Future<void>.value();
   static const _maxNavigationHistory = 50;
   bool _initialized = false;
 
@@ -98,6 +108,7 @@ class AppState extends ChangeNotifier {
   ThemeMode get themeMode => _themeMode;
   bool get showFeedTagOnGraphs => _showFeedTagOnGraphs;
   bool get gravatarEnabled => _gravatarEnabled;
+  bool get credentialLoadFailed => _credentialLoadFailed;
   List<AppDestination> get appsDashboardsOrder => List.unmodifiable(_appsDashboardsOrder);
   AppDestination get initialDestination => _appsDashboardsOrder.first;
   AppDestination get destination => _destination;
@@ -124,15 +135,28 @@ class AppState extends ChangeNotifier {
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
+    // Load active account ID before any migration persistence so we never clear it.
+    _activeAccountId = prefs.getString(_prefsActiveAccountKey);
+    _keepScreenOn = prefs.getBool(_prefsKeepScreenOnKey) ?? false;
+    _refreshSeconds = prefs.getInt(_prefsRefreshSecondsKey) ?? 10;
+    final themeIndex = prefs.getInt(_prefsThemeModeKey) ?? ThemeMode.dark.index;
+    _themeMode = ThemeMode.values[themeIndex.clamp(0, ThemeMode.values.length - 1)];
+    _showFeedTagOnGraphs = prefs.getBool(_prefsShowFeedTagOnGraphsKey) ?? false;
+    _gravatarEnabled = prefs.getBool(_prefsGravatarEnabledKey) ?? true;
+    _appsDashboardsOrder = normalizeAppsDashboardsOrder(prefs.getStringList(_prefsMenuOrderKey));
+
     final rawAccountsJson = prefs.getString(_prefsAccountsKey) ?? '';
     final loadedAccounts = EmoncmsAccount.decodeList(rawAccountsJson);
-    final storedSecrets = await credentialStore.loadAll();
+    final loadResult = await credentialStore.loadAll();
+    _credentialLoadFailed = loadResult.status == CredentialLoadStatus.failed;
+    final storedSecrets =
+        loadResult.status == CredentialLoadStatus.loaded ? loadResult.credentials : null;
 
     var needsSecretMigration = false;
     _accounts = loadedAccounts.map((account) {
       final hasPlaintextSecrets =
           account.apiKey.trim().isNotEmpty || (account.writeApiKey?.trim().isNotEmpty ?? false);
-      if (hasPlaintextSecrets && storedSecrets != null) {
+      if (hasPlaintextSecrets && loadResult.status == CredentialLoadStatus.loaded) {
         needsSecretMigration = true;
       }
       final secure = storedSecrets?[account.id];
@@ -145,21 +169,33 @@ class AppState extends ChangeNotifier {
       );
     }).toList();
 
+    var secureMigrationSucceeded = !needsSecretMigration;
     if (needsSecretMigration) {
-      await _persistAccounts();
+      try {
+        await _persistAccounts();
+        secureMigrationSucceeded = true;
+      } on CredentialStorageException {
+        secureMigrationSucceeded = false;
+      }
     }
 
-    _activeAccountId = prefs.getString(_prefsActiveAccountKey);
-    _keepScreenOn = prefs.getBool(_prefsKeepScreenOnKey) ?? false;
-    _refreshSeconds = prefs.getInt(_prefsRefreshSecondsKey) ?? 10;
-    final themeIndex = prefs.getInt(_prefsThemeModeKey) ?? ThemeMode.dark.index;
-    _themeMode = ThemeMode.values[themeIndex.clamp(0, ThemeMode.values.length - 1)];
-    _showFeedTagOnGraphs = prefs.getBool(_prefsShowFeedTagOnGraphsKey) ?? false;
-    _gravatarEnabled = prefs.getBool(_prefsGravatarEnabledKey) ?? true;
-    _appsDashboardsOrder = normalizeAppsDashboardsOrder(prefs.getStringList(_prefsMenuOrderKey));
-
-    if (_accounts.isEmpty && !(prefs.getBool(_prefsLegacyMigratedKey) ?? false)) {
+    if (_accounts.isEmpty &&
+        !_credentialLoadFailed &&
+        !(prefs.getBool(_prefsLegacyMigratedKey) ?? false)) {
       await _migrateLegacyAndroidAccounts(prefs);
+    }
+
+    if (_isAndroid) {
+      // Scrub legacy plaintext credentials from widget preferences locally without waiting for network.
+      await _migrationChannel.invokeMethod<void>('scrubLegacyWidgetCredentials').catchError((_) {});
+      // Also clean up legacy v2.x preference files for users who upgraded from earlier v3.x builds,
+      // only after verifying secure storage contains every current account's credentials.
+      if (_accounts.isNotEmpty &&
+          !_credentialLoadFailed &&
+          secureMigrationSucceeded &&
+          !(prefs.getBool(_prefsLegacyCleanedKey) ?? false)) {
+        await _clearLegacyAndroidPrefs(prefs);
+      }
     }
 
     if (_accounts.isEmpty) {
@@ -180,11 +216,50 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Re-reads secure storage and confirms every current account's credentials
+  /// are actually present before deleting potentially recoverable legacy Android prefs.
+  Future<bool> _hasAllCurrentAccountCredentialsInSecureStore() async {
+    if (_accounts.isEmpty || _credentialLoadFailed) return false;
+    final verified = await credentialStore.loadAll();
+    if (verified.status != CredentialLoadStatus.loaded) return false;
+    for (final account in _accounts) {
+      final stored = verified.credentials[account.id];
+      if (stored == null || stored.apiKey.trim().isEmpty) {
+        return false;
+      }
+      final expectedApiKey = account.apiKey.trim();
+      if (expectedApiKey.isNotEmpty && stored.apiKey.trim() != expectedApiKey) {
+        return false;
+      }
+      final expectedWriteKey = account.writeApiKey?.trim() ?? '';
+      if (expectedWriteKey.isNotEmpty &&
+          (stored.writeApiKey?.trim() ?? '') != expectedWriteKey) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<void> _clearLegacyAndroidPrefs(SharedPreferences prefs) async {
+    if (!await _hasAllCurrentAccountCredentialsInSecureStore()) {
+      return;
+    }
+    try {
+      final cleared = await _migrationChannel.invokeMethod<bool>('clearLegacyAccounts');
+      if (cleared == true) {
+        await prefs.setBool(_prefsLegacyCleanedKey, true);
+      }
+    } catch (_) {
+      // Ignore if platform channel unavailable (e.g. unit/widget tests).
+    }
+  }
+
   Future<void> _migrateLegacyAndroidAccounts(SharedPreferences prefs) async {
-    if (!Platform.isAndroid) {
+    if (!_isAndroid) {
       await prefs.setBool(_prefsLegacyMigratedKey, true);
       return;
     }
+    var migratedSuccessfully = true;
     try {
       final result = await _migrationChannel.invokeMethod<List<dynamic>>('readLegacyAccounts');
       if (result != null && result.isNotEmpty) {
@@ -204,17 +279,24 @@ class AppState extends ChangeNotifier {
           }
         }
         if (migrated.isNotEmpty) {
+          final nextActive = currentId ?? migrated.first.id;
+          await _persistAccounts(
+            accountsOverride: migrated,
+            activeAccountIdOverride: nextActive,
+          );
           _accounts = migrated;
-          _activeAccountId = currentId ?? migrated.first.id;
-          await _persistAccounts();
-          // Remove plaintext legacy v2.x SharedPreferences now that credentials are migrated.
-          await _migrationChannel.invokeMethod<void>('clearLegacyAccounts').catchError((_) {});
+          _activeAccountId = nextActive;
+          await _clearLegacyAndroidPrefs(prefs);
         }
       }
+    } on CredentialStorageException {
+      migratedSuccessfully = false;
     } catch (_) {
       // Ignore if running in tests or platform channel unavailable.
     } finally {
-      await prefs.setBool(_prefsLegacyMigratedKey, true);
+      if (migratedSuccessfully) {
+        await prefs.setBool(_prefsLegacyMigratedKey, true);
+      }
     }
   }
 
@@ -243,66 +325,127 @@ class AppState extends ChangeNotifier {
     return true;
   }
 
-  Future<void> selectAccount(String id) async {
-    if (_activeAccountId == id) return;
-    _activeAccountId = id;
-    _feeds = [];
-    _apps = [];
-    _dashboards = [];
-    _savedGraphs = [];
-    _feedsError = null;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_prefsActiveAccountKey, id);
-    notifyListeners();
-    await refreshFeeds();
+  /// Serializes snapshot creation, account list/active-ID mutation, credential
+  /// persistence, and in-memory publication so concurrent saves, deletions,
+  /// account switches, and background Gravatar lookups cannot interleave or
+  /// persist stale snapshots.
+  Future<T> _enqueueAccountMutation<T>(Future<T> Function() action) {
+    final previous = _accountMutationTail;
+    final completer = Completer<void>();
+    _accountMutationTail = completer.future;
+
+    Future<T> run() async {
+      await previous;
+      try {
+        return await action();
+      } finally {
+        completer.complete();
+      }
+    }
+
+    return run();
   }
 
-  Future<void> saveAccount(EmoncmsAccount account) async {
-    final idx = _accounts.indexWhere((a) => a.id == account.id);
+  Future<bool> _commitAccountLocked(EmoncmsAccount account) async {
+    final nextAccounts = List<EmoncmsAccount>.from(_accounts);
+    final idx = nextAccounts.indexWhere((a) => a.id == account.id);
     if (idx >= 0) {
-      _accounts[idx] = account;
+      nextAccounts[idx] = account;
     } else {
-      _accounts.add(account);
+      nextAccounts.add(account);
     }
-    _activeAccountId ??= account.id;
-    await _persistAccounts();
+    final nextActiveId = _activeAccountId ?? account.id;
+
+    await _persistAccounts(
+      accountsOverride: nextAccounts,
+      activeAccountIdOverride: nextActiveId,
+    );
+    _accounts = nextAccounts;
+    _activeAccountId = nextActiveId;
+    if (account.gravatarDisabled) {
+      _gravatarCheckedAccounts.add(account.id);
+    }
     _refreshAndroidHomeWidgets();
     notifyListeners();
-
-    if (activeAccount?.id == account.id && account.isConfigured) {
-      await refreshFeeds();
-    }
+    return activeAccount?.id == account.id && account.isConfigured;
   }
 
-  Future<void> updateFeedOverride(String roleKey, int? feedId) async {
-    final current = activeAccount;
-    if (current == null) return;
-    final updated = Map<String, int>.from(current.feedOverrides);
-    if (feedId == null || feedId <= 0) {
-      updated.remove(roleKey);
-    } else {
-      updated[roleKey] = feedId;
-    }
-    await saveAccount(current.copyWith(feedOverrides: updated));
-  }
-
-  Future<void> deleteAccount(String id) async {
-    _accounts.removeWhere((a) => a.id == id);
-    _gravatarCheckedAccounts.remove(id);
-    if (_activeAccountId == id) {
-      _activeAccountId = _accounts.isNotEmpty ? _accounts.first.id : null;
+  Future<void> selectAccount(String id) async {
+    final switched = await _enqueueAccountMutation<bool>(() async {
+      if (_activeAccountId == id) return false;
+      if (!_accounts.any((a) => a.id == id)) return false;
+      _activeAccountId = id;
       _feeds = [];
       _apps = [];
       _dashboards = [];
       _savedGraphs = [];
       _feedsError = null;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefsActiveAccountKey, id);
+      notifyListeners();
+      return true;
+    });
+    if (switched) {
+      await refreshFeeds();
     }
-    await credentialStore.deleteAccount(id);
-    await _persistAccounts();
-    _clearAndroidWidgetsForAccount(id);
-    _clearWebViewData();
-    notifyListeners();
-    if (activeAccount != null && activeAccount!.isConfigured) {
+  }
+
+  Future<void> saveAccount(EmoncmsAccount account) async {
+    final shouldRefresh = await _enqueueAccountMutation<bool>(
+      () => _commitAccountLocked(account),
+    );
+    if (shouldRefresh) {
+      await refreshFeeds();
+    }
+  }
+
+  Future<void> updateFeedOverride(String roleKey, int? feedId) async {
+    final shouldRefresh = await _enqueueAccountMutation<bool>(() async {
+      final current = activeAccount;
+      if (current == null) return false;
+      final updated = Map<String, int>.from(current.feedOverrides);
+      if (feedId == null || feedId <= 0) {
+        updated.remove(roleKey);
+      } else {
+        updated[roleKey] = feedId;
+      }
+      return _commitAccountLocked(current.copyWith(feedOverrides: updated));
+    });
+    if (shouldRefresh) {
+      await refreshFeeds();
+    }
+  }
+
+  Future<void> deleteAccount(String id) async {
+    final shouldRefresh = await _enqueueAccountMutation<bool>(() async {
+      final nextAccounts = _accounts.where((a) => a.id != id).toList();
+      final removingActive = _activeAccountId == id;
+      final nextActiveId = removingActive
+          ? (nextAccounts.isNotEmpty ? nextAccounts.first.id : null)
+          : _activeAccountId;
+
+      await _persistAccounts(
+        accountsOverride: nextAccounts,
+        activeAccountIdOverride: nextActiveId,
+        clearActiveAccountId: nextActiveId == null,
+      );
+
+      _accounts = nextAccounts;
+      _activeAccountId = nextActiveId;
+      _gravatarCheckedAccounts.remove(id);
+      if (removingActive) {
+        _feeds = [];
+        _apps = [];
+        _dashboards = [];
+        _savedGraphs = [];
+        _feedsError = null;
+      }
+      _clearAndroidWidgetsForAccount(id);
+      _clearWebViewData();
+      notifyListeners();
+      return activeAccount != null && activeAccount!.isConfigured;
+    });
+    if (shouldRefresh) {
       await refreshFeeds();
     }
   }
@@ -354,6 +497,7 @@ class AppState extends ChangeNotifier {
 
   void _maybeFetchGravatar(EmoncmsAccount account) {
     if (!_gravatarEnabled ||
+        account.gravatarDisabled ||
         account.gravatarHash != null ||
         _gravatarCheckedAccounts.contains(account.id)) {
       return;
@@ -361,11 +505,24 @@ class AppState extends ChangeNotifier {
     _gravatarCheckedAccounts.add(account.id);
     api.fetchGravatarHash(account).then((hash) async {
       if (hash == null || hash.isEmpty) return;
-      final idx = _accounts.indexWhere((a) => a.id == account.id);
-      if (idx < 0 || _accounts[idx].gravatarHash == hash) return;
-      _accounts[idx] = _accounts[idx].copyWith(gravatarHash: hash);
-      await _persistAccounts();
-      notifyListeners();
+      await _enqueueAccountMutation<void>(() async {
+        if (_credentialLoadFailed || !_gravatarEnabled) return;
+        final idx = _accounts.indexWhere((a) => a.id == account.id);
+        if (idx < 0) return;
+        final current = _accounts[idx];
+        // Skip if account was edited, opted out of Gravatar, or already has a Gravatar hash.
+        if (current.gravatarDisabled ||
+            current.gravatarHash != null ||
+            current.host != account.host ||
+            current.apiKey != account.apiKey) {
+          return;
+        }
+        final nextAccounts = List<EmoncmsAccount>.from(_accounts);
+        nextAccounts[idx] = current.copyWith(gravatarHash: hash);
+        await _persistAccounts(accountsOverride: nextAccounts);
+        _accounts = nextAccounts;
+        notifyListeners();
+      });
     }).catchError((_) {});
   }
 
@@ -500,20 +657,42 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> _persistAccounts() async {
+  Future<void> _persistAccounts({
+    List<EmoncmsAccount>? accountsOverride,
+    String? activeAccountIdOverride,
+    bool clearActiveAccountId = false,
+  }) async {
+    if (_credentialLoadFailed) {
+      throw const CredentialStorageException(
+        'Secure credential storage failed to load on startup. Restart the app before modifying accounts.',
+      );
+    }
+
+    final targetAccounts = accountsOverride ?? _accounts;
+    final targetActiveId =
+        clearActiveAccountId ? null : (activeAccountIdOverride ?? _activeAccountId);
+
     final secrets = <String, AccountCredentials>{
-      for (final a in _accounts)
+      for (final a in targetAccounts)
         a.id: AccountCredentials(apiKey: a.apiKey, writeApiKey: a.writeApiKey),
     };
-    final savedSecurely = await credentialStore.saveAll(secrets);
+    final saveStatus = await credentialStore.saveAll(secrets);
+    if (saveStatus == CredentialSaveStatus.failed) {
+      throw const CredentialStorageException(
+        'Could not save API keys to secure device storage. Existing accounts were preserved.',
+      );
+    }
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       _prefsAccountsKey,
-      EmoncmsAccount.encodeList(_accounts, includeSecrets: !savedSecurely),
+      EmoncmsAccount.encodeList(
+        targetAccounts,
+        includeSecrets: saveStatus == CredentialSaveStatus.unsupported,
+      ),
     );
-    if (_activeAccountId != null) {
-      await prefs.setString(_prefsActiveAccountKey, _activeAccountId!);
+    if (targetActiveId != null) {
+      await prefs.setString(_prefsActiveAccountKey, targetActiveId);
     } else {
       await prefs.remove(_prefsActiveAccountKey);
     }
